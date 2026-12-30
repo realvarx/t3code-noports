@@ -9,6 +9,12 @@ const { Children, harness } = vi.hoisted(() => ({
     // The app-wide error slot other features (composer sends, branch refreshes) write to.
     pendingConnectionError: null as string | null,
     connectPress: vi.fn(),
+    pickDocument: vi.fn(),
+    cachedFiles: new Map<string, string>(),
+    importIdentity: vi.fn(),
+    listIdentities: vi.fn(async () => [{ atSign: "@existing" }]),
+    connectNoports: vi.fn(),
+    tunnelPhasesAtom: {},
     isFocused: true,
     navigation: {
       canGoBack: () => true,
@@ -42,7 +48,9 @@ vi.mock("@react-navigation/native", () => ({
   useNavigation: () => harness.navigation,
   useRoute: () => ({ name: "ConnectionsNew" }),
 }));
-vi.mock("@effect/atom-react", () => ({ useAtomValue: () => null }));
+vi.mock("@effect/atom-react", () => ({
+  useAtomValue: (atom: unknown) => (atom === harness.tunnelPhasesAtom ? {} : null),
+}));
 vi.mock("@clerk/expo", () => ({ useAuth: () => ({ isLoaded: false, isSignedIn: false }) }));
 vi.mock("expo-camera", () => ({
   CameraView: () => null,
@@ -107,6 +115,38 @@ vi.mock("../layout/workspace/workspace-selection-store", () => ({
 vi.mock("../cloud/publicConfig", () => ({ hasCloudPublicConfig: () => false }));
 vi.mock("../layout/account-presentation", () => ({ openAccount: vi.fn() }));
 vi.mock("./CloudEnvironmentRows", () => ({ CloudEnvironmentRows: () => null }));
+vi.mock("expo-document-picker", () => ({ getDocumentAsync: harness.pickDocument }));
+vi.mock("expo-file-system", () => ({
+  File: class {
+    constructor(readonly uri: string) {}
+    async text() {
+      return harness.cachedFiles.get(this.uri);
+    }
+    delete() {
+      harness.cachedFiles.delete(this.uri);
+    }
+  },
+}));
+vi.mock("../../native/t3Noports", () => ({
+  isT3NoportsNativeAvailable: () => true,
+  listNoportsIdentities: harness.listIdentities,
+  listPendingNoportsEnrollments: async () => [],
+  importNoportsAtKeys: harness.importIdentity,
+}));
+vi.mock("../../connection/noports-gateway", () => ({
+  noportsTunnelPhasesAtom: harness.tunnelPhasesAtom,
+}));
+vi.mock("../../components/ui/Button", () => ({
+  Button: ({
+    label,
+    onPress,
+    disabled,
+  }: {
+    label: string;
+    onPress: () => void;
+    disabled?: boolean;
+  }) => <button aria-label={label} onClick={onPress} disabled={disabled} />,
+}));
 vi.mock("./environmentSections", () => ({
   splitEnvironmentSections: () => ({ connectedCloudEnvironments: [] }),
 }));
@@ -125,12 +165,70 @@ vi.mock("../../state/use-remote-environment-registry", () => ({
     pairingConnectionError: harness.pendingConnectionError,
     onChangeConnectionPairingUrl: vi.fn(),
     onConnectPress: harness.connectPress,
+    onConnectNoportsPress: harness.connectNoports,
     onSetEnvironmentEnabled: vi.fn(),
     onRemoveEnvironmentPress: vi.fn(),
   }),
 }));
 
 import { ConnectionsNewRouteScreen } from "./ConnectionsNewRouteScreen";
+
+it("removes the picker copy even on import failure and pairs with the newly imported client", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.stubGlobal("__DEV__", true);
+  const asset = { uri: "file:///cache/copy.atKeys", name: "@mobile_key (1).atKeys" };
+  harness.pickDocument.mockResolvedValueOnce({ canceled: true, assets: null }).mockResolvedValue({
+    canceled: false,
+    assets: [asset],
+  });
+  harness.importIdentity
+    .mockRejectedValueOnce(new Error("Invalid file"))
+    .mockResolvedValueOnce({ atSign: "@mobile" });
+  harness.connectNoports.mockResolvedValue({ ok: true });
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const click = (label: string) =>
+    act(async () =>
+      container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click(),
+    );
+  try {
+    const pairingUrl = "t3code://noports?daemon=%40host&device=work&port=3773&pq=strict#token=PAIR";
+    await act(async () =>
+      root.render(<ConnectionsNewRouteScreen route={{ params: { pairingUrl } }} />),
+    );
+    await click("Import .atKeys file");
+    expect(harness.importIdentity).not.toHaveBeenCalled();
+    harness.cachedFiles.set(asset.uri, "invalid");
+    await click("Import .atKeys file");
+    expect(harness.pickDocument).toHaveBeenLastCalledWith({
+      copyToCacheDirectory: true,
+      multiple: false,
+    });
+    expect(container.textContent).toContain("Invalid file");
+    expect(harness.cachedFiles.has(asset.uri)).toBe(false);
+    harness.listIdentities.mockResolvedValueOnce([{ atSign: "@existing" }, { atSign: "@mobile" }]);
+    harness.cachedFiles.set(asset.uri, "client-keys");
+    await click("Import .atKeys file");
+    expect(harness.cachedFiles.has(asset.uri)).toBe(false);
+    expect(harness.importIdentity).toHaveBeenLastCalledWith({
+      atSign: "@mobile",
+      atKeysJson: "client-keys",
+    });
+    await click("Connect via NoPorts");
+    expect(harness.connectNoports).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target: expect.objectContaining({
+          clientAtSign: "@mobile",
+          daemonAtSign: "@host",
+          strictPostQuantum: true,
+        }),
+      }),
+    );
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
 
 it("splits a pasted pairing link and preserves the code during address edits", () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

@@ -11,6 +11,14 @@ import type {
   BrowserImportSourceId,
 } from "./browserImport.ts";
 import { AuthAccessTokenResult, AuthSessionState } from "./auth.ts";
+import {
+  type DesktopNoportsHostConfig,
+  type DesktopNoportsHostState,
+  type NoportsHostUpdateResult,
+  type NoportsEnvironmentBootstrap,
+  type NoportsEnvironmentTarget,
+  type NoportsIdentitySummary,
+} from "./noports.ts";
 import { AdvertisedEndpoint } from "./remoteAccess.ts";
 import { ExecutionEnvironmentDescriptor } from "./environment.ts";
 import { type ClientSettings, type QuitConfirmationMode, SnapShotShortcut } from "./settings.ts";
@@ -1233,6 +1241,19 @@ export interface DesktopBridge {
   ) => Promise<DesktopSshEnvironmentBootstrap>;
   releaseSshTunnelClaim: (claim: string) => Promise<void>;
   disconnectSshEnvironment: (target: DesktopSshEnvironmentTarget) => Promise<void>;
+  ensureNoportsEnvironment?: (input: {
+    readonly target: NoportsEnvironmentTarget;
+    readonly expectedEnvironmentId?: EnvironmentId;
+    readonly requestId?: string;
+  }) => Promise<NoportsEnvironmentBootstrap>;
+  disconnectNoportsEnvironment?: (
+    target: NoportsEnvironmentTarget,
+    options?: { readonly expectedRequestId?: string },
+  ) => Promise<void>;
+  listNoportsIdentities?: () => Promise<readonly NoportsIdentitySummary[]>;
+  getNoportsHostState?: () => Promise<DesktopNoportsHostState>;
+  updateNoportsHostConfig?: (input: DesktopNoportsHostConfig) => Promise<NoportsHostUpdateResult>;
+  onNoportsHostStateChanged?: (listener: (state: DesktopNoportsHostState) => void) => () => void;
   fetchSshEnvironmentDescriptor: (httpBaseUrl: string) => Promise<ExecutionEnvironmentDescriptor>;
   bootstrapSshBearerSession: (
     httpBaseUrl: string,

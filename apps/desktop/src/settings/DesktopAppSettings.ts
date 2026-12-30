@@ -4,6 +4,12 @@ import {
   type DesktopServerExposureMode,
   type DesktopUpdateChannel,
 } from "@t3tools/contracts/ipc";
+import {
+  DEFAULT_DESKTOP_NOPORTS_HOST_CONFIG,
+  DesktopNoportsHostConfigSchema,
+  NoportsHostFieldSchema,
+  type DesktopNoportsHostConfig,
+} from "@t3tools/contracts/noports";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import { resolveSymlinkTarget } from "@t3tools/shared/symlink";
 import * as Context from "effect/Context";
@@ -39,6 +45,8 @@ export interface DesktopSettings {
   readonly linuxPasswordStore: LinuxPasswordStorePreference;
   readonly mainWindowBounds: DesktopWindowBounds | null;
   readonly mainWindowMaximized: boolean;
+  readonly noportsHost: DesktopNoportsHostConfig;
+  readonly noportsHostReview?: ReadonlyArray<keyof DesktopNoportsHostConfig>;
   readonly serverExposureMode: DesktopServerExposureMode;
   readonly tailscaleServeEnabled: boolean;
   readonly tailscaleServePort: number;
@@ -81,6 +89,7 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   linuxPasswordStore: DEFAULT_LINUX_PASSWORD_STORE,
   mainWindowBounds: null,
   mainWindowMaximized: false,
+  noportsHost: DEFAULT_DESKTOP_NOPORTS_HOST_CONFIG,
   serverExposureMode: "local-only",
   tailscaleServeEnabled: false,
   tailscaleServePort: DEFAULT_TAILSCALE_SERVE_PORT,
@@ -103,12 +112,27 @@ const DesktopWindowBoundsDocument = Schema.Struct({
 const optionalReadableKey = <S extends Schema.Top>(schema: S) =>
   Schema.optionalKey(schema.pipe(Schema.catchDecoding(() => Effect.succeedNone)));
 
+// Keep malformed explicit values distinct from omitted defaults until the whole host is checked.
+const DesktopNoportsHostDocument = Schema.Struct({
+  enabled: Schema.optionalKey(Schema.Unknown),
+  daemonAtSign: Schema.optionalKey(Schema.Unknown),
+  managers: Schema.optionalKey(Schema.Unknown),
+  deviceName: Schema.optionalKey(Schema.Unknown),
+  relayAtSign: Schema.optionalKey(Schema.Unknown),
+  rootDomain: Schema.optionalKey(Schema.Unknown),
+  only443: Schema.optionalKey(Schema.Unknown),
+  strictPostQuantum: Schema.optionalKey(Schema.Unknown),
+  requireEnrollmentSignature: Schema.optionalKey(Schema.Unknown),
+  reviewFields: optionalReadableKey(Schema.Array(NoportsHostFieldSchema)),
+});
+
 const DesktopSettingsDocument = Schema.Struct({
   customFrontend: optionalReadableKey(CustomFrontend),
   localEnvironmentEnabled: optionalReadableKey(Schema.Boolean),
   linuxPasswordStore: optionalReadableKey(Schema.Unknown),
   mainWindowBounds: optionalReadableKey(Schema.NullOr(DesktopWindowBoundsDocument)),
   mainWindowMaximized: optionalReadableKey(Schema.Boolean),
+  noportsHost: optionalReadableKey(DesktopNoportsHostDocument),
   serverExposureMode: optionalReadableKey(DesktopServerExposureModeSchema),
   tailscaleServeEnabled: optionalReadableKey(Schema.Boolean),
   tailscaleServePort: optionalReadableKey(Schema.Number),
@@ -180,6 +204,9 @@ export class DesktopAppSettings extends Context.Service<
       readonly enabled: boolean;
       readonly port: Option.Option<number>;
     }) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
+    readonly setNoportsHost: (
+      config: DesktopNoportsHostConfig,
+    ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
     readonly setUpdateChannel: (
       channel: DesktopUpdateChannel,
     ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
@@ -218,6 +245,61 @@ function normalizeWslDistro(value: unknown): string | null {
   return typeof value === "string" && isValidDistroName(value) ? value : null;
 }
 
+function normalizeNoportsHost(
+  value: typeof DesktopNoportsHostDocument.Type | undefined,
+): Pick<DesktopSettings, "noportsHost" | "noportsHostReview"> {
+  if (!value) return { noportsHost: DEFAULT_DESKTOP_NOPORTS_HOST_CONFIG };
+  const review = new Set(value.reviewFields);
+  const read = <K extends keyof DesktopNoportsHostConfig>(key: K): DesktopNoportsHostConfig[K] => {
+    const raw = value[key];
+    if (raw === undefined) return DEFAULT_DESKTOP_NOPORTS_HOST_CONFIG[key];
+    const decode = Schema.decodeUnknownOption(DesktopNoportsHostConfigSchema.fields[key]);
+    const result = decode(raw);
+    if (
+      Option.isSome(result) &&
+      !(key === "relayAtSign" && typeof raw === "string" && !raw.trim())
+    ) {
+      return result.value as DesktopNoportsHostConfig[K];
+    }
+    review.add(key);
+    return DEFAULT_DESKTOP_NOPORTS_HOST_CONFIG[key];
+  };
+  const draft = {
+    enabled: read("enabled"),
+    daemonAtSign: read("daemonAtSign"),
+    managers: [...new Set(read("managers"))],
+    deviceName: read("deviceName"),
+    relayAtSign: read("relayAtSign"),
+    rootDomain: read("rootDomain"),
+    only443: read("only443"),
+    strictPostQuantum: read("strictPostQuantum"),
+    requireEnrollmentSignature: read("requireEnrollmentSignature"),
+  };
+  if (draft.enabled && !draft.daemonAtSign) review.add("daemonAtSign");
+  if (draft.enabled && draft.managers.length === 0) review.add("managers");
+  return review.size === 0
+    ? { noportsHost: draft }
+    : { noportsHost: { ...draft, enabled: false }, noportsHostReview: [...review] };
+}
+
+function noportsHostEquals(
+  left: DesktopNoportsHostConfig,
+  right: DesktopNoportsHostConfig,
+): boolean {
+  return (
+    left.enabled === right.enabled &&
+    left.daemonAtSign === right.daemonAtSign &&
+    left.deviceName === right.deviceName &&
+    left.relayAtSign === right.relayAtSign &&
+    left.rootDomain === right.rootDomain &&
+    left.only443 === right.only443 &&
+    left.strictPostQuantum === right.strictPostQuantum &&
+    left.requireEnrollmentSignature === right.requireEnrollmentSignature &&
+    left.managers.length === right.managers.length &&
+    left.managers.every((manager, idx) => manager === right.managers[idx])
+  );
+}
+
 export function normalizeMainWindowBounds(value: unknown): DesktopWindowBounds | null {
   return Option.getOrNull(decodeDesktopWindowBounds(value));
 }
@@ -244,6 +326,7 @@ function normalizeDesktopSettingsDocument(
     linuxPasswordStore: normalizeLinuxPasswordStorePreference(parsed.linuxPasswordStore),
     mainWindowBounds,
     mainWindowMaximized: mainWindowBounds !== null && parsed.mainWindowMaximized === true,
+    ...normalizeNoportsHost(parsed.noportsHost),
     serverExposureMode:
       parsed.serverExposureMode === "network-accessible" ? "network-accessible" : "local-only",
     tailscaleServeEnabled: parsed.tailscaleServeEnabled === true,
@@ -277,6 +360,14 @@ function toDesktopSettingsDocument(
   }
   if (settings.mainWindowMaximized) {
     document.mainWindowMaximized = true;
+  }
+  if (
+    settings.noportsHostReview ||
+    !noportsHostEquals(settings.noportsHost, defaults.noportsHost)
+  ) {
+    document.noportsHost = settings.noportsHostReview
+      ? { ...settings.noportsHost, reviewFields: settings.noportsHostReview }
+      : settings.noportsHost;
   }
   if (settings.serverExposureMode !== defaults.serverExposureMode) {
     document.serverExposureMode = settings.serverExposureMode;
@@ -351,6 +442,20 @@ function setTailscaleServe(
         tailscaleServeEnabled: input.enabled,
         tailscaleServePort: port,
       };
+}
+
+function setNoportsHost(
+  settings: DesktopSettings,
+  input: DesktopNoportsHostConfig,
+): DesktopSettings {
+  const normalized = normalizeNoportsHost(input);
+  if (
+    noportsHostEquals(settings.noportsHost, normalized.noportsHost) &&
+    settings.noportsHostReview === normalized.noportsHostReview
+  )
+    return settings;
+  const { noportsHostReview: _review, ...rest } = settings;
+  return { ...rest, ...normalized };
 }
 
 function setUpdateChannel(
@@ -600,6 +705,15 @@ export const make = Effect.gen(function* () {
 
       return yield* persist((settings) => setTailscaleServe(settings, input));
     }),
+    setNoportsHost: Effect.fn("desktop.settings.setNoportsHost")(function* (config) {
+      yield* Effect.annotateCurrentSpan({
+        enabled: config.enabled,
+        deviceName: config.deviceName,
+        strictPostQuantum: config.strictPostQuantum,
+      });
+
+      return yield* persist((settings) => setNoportsHost(settings, config));
+    }),
     setUpdateChannel: Effect.fn("desktop.settings.setUpdateChannel")(function* (channel) {
       yield* Effect.annotateCurrentSpan({ channel });
 
@@ -704,6 +818,9 @@ export const layerTest = (initialSettings: DesktopSettings = DEFAULT_DESKTOP_SET
         ),
         setTailscaleServe: Effect.fn("DesktopAppSettings.setTailscaleServe")(function (input) {
           return update((settings) => setTailscaleServe(settings, input));
+        }),
+        setNoportsHost: Effect.fn("DesktopAppSettings.setNoportsHost")(function (config) {
+          return update((settings) => setNoportsHost(settings, config));
         }),
         setUpdateChannel: Effect.fn("DesktopAppSettings.setUpdateChannel")(function (channel) {
           return update((settings) => setUpdateChannel(settings, channel));

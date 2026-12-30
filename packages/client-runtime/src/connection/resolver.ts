@@ -20,6 +20,7 @@ import {
   BearerConnectionCredential,
   BearerConnectionProfile,
   type ConnectionCatalogEntry,
+  NoportsConnectionProfile,
   SshConnectionProfile,
 } from "./catalog.ts";
 import * as ConnectionCredentialStore from "./credentialStore.ts";
@@ -36,6 +37,7 @@ import {
 import type {
   BearerConnectionTarget,
   ConnectionTarget,
+  NoportsConnectionTarget,
   PreparedConnection,
   PrimaryConnectionTarget,
   RelayConnectionTarget,
@@ -79,6 +81,7 @@ export const withTicket = (socket: PreparedSocket) =>
 
 const isBearerProfile = Schema.is(BearerConnectionProfile);
 const isSshProfile = Schema.is(SshConnectionProfile);
+const isNoportsProfile = Schema.is(NoportsConnectionProfile);
 const isBearerCredential = Schema.is(BearerConnectionCredential);
 
 const makePrimaryBroker = Effect.fn("clientRuntime.connection.broker.makePrimary")(function* () {
@@ -256,12 +259,69 @@ const makeSshBroker = Effect.fn("clientRuntime.connection.broker.makeSsh")(funct
   });
 });
 
+const makeNoportsBroker = Effect.fn("clientRuntime.connection.broker.makeNoports")(function* () {
+  const credentials = yield* ConnectionCredentialStore.ConnectionCredentialStore;
+  const noports = yield* ClientCapabilities.NoportsEnvironmentGateway;
+  const remote = yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization;
+
+  return Effect.fn("clientRuntime.connection.broker.noports")(function* (
+    entry: ConnectionCatalogEntry & { readonly target: NoportsConnectionTarget },
+  ) {
+    const target = entry.target;
+    const profile = yield* Effect.fromOption(entry.profile, () =>
+      profileMissingError(target.connectionId),
+    );
+    if (!isNoportsProfile(profile)) {
+      return yield* new ConnectionBlockedError({
+        reason: "configuration",
+        ...translatableDetail(
+          msg`Connection profile ${{ connectionId: target.connectionId }} is not a NoPorts connection.`,
+        ),
+      });
+    }
+    if (profile.environmentId !== target.environmentId) {
+      return yield* environmentMismatchError({
+        expected: target.environmentId,
+        actual: profile.environmentId,
+      });
+    }
+    const credential = yield* credentials.get(credentialConnectionId(target.connectionId)).pipe(
+      Effect.flatMap(
+        Option.match({
+          onNone: () => Effect.fail(credentialMissingError(target.connectionId)),
+          onSome: Effect.succeed,
+        }),
+      ),
+    );
+    const prepared = yield* noports.prepare({
+      connectionId: target.connectionId,
+      expectedEnvironmentId: target.environmentId,
+      target: profile.target,
+    });
+    return credential._tag === "DpopConnectionCredential"
+      ? yield* remote.authorizeDirectDpop({
+          expectedEnvironmentId: target.environmentId,
+          connectionId: credentialConnectionId(target.connectionId),
+          httpBaseUrl: prepared.bootstrap.httpBaseUrl,
+          wsBaseUrl: prepared.bootstrap.wsBaseUrl,
+        })
+      : yield* remote.authorizeBearer({
+          expectedEnvironmentId: target.environmentId,
+          httpBaseUrl: prepared.bootstrap.httpBaseUrl,
+          wsBaseUrl: prepared.bootstrap.wsBaseUrl,
+          bearerToken: credential.token,
+          connectionMethod: "direct",
+        });
+  });
+});
+
 /** @public */
 export const make = Effect.gen(function* () {
   const primary = yield* makePrimaryBroker();
   const bearer = yield* makeBearerBroker();
   const relay = yield* makeRelayBroker();
   const ssh = yield* makeSshBroker();
+  const noports = yield* makeNoportsBroker();
   const httpClient = yield* HttpClient.HttpClient;
 
   const authorize = Effect.fn("clientRuntime.connection.broker.authorize")(function* (
@@ -285,6 +345,8 @@ export const make = Effect.gen(function* () {
           return relay(target);
         case "SshConnectionTarget":
           return ssh({ ...entry, target });
+        case "NoportsConnectionTarget":
+          return noports({ ...entry, target });
       }
     })();
   });

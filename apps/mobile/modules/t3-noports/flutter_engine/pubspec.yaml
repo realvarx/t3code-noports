@@ -1,0 +1,38 @@
+name: t3_noports_engine
+description: Headless embedded Flutter engine running NoPorts (noports_core v7 / v6-PQ) for T3 Code mobile.
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.8.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  noports_core:
+    git:
+      url: https://github.com/atsign-foundation/noports.git
+      ref: v6.0.1
+      path: packages/dart/noports_core
+  at_client: ^4.5.0
+  at_client_cli: ">=1.2.0 <1.3.0"
+  at_auth: ^4.2.0
+  at_commons: ^5.21.0
+  at_utils: ^4.0.0
+  at_lookup: ^4.0.0
+  socket_connector: ^2.8.1
+
+dependency_overrides:
+  pointycastle: ^4.0.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: false
+  module:
+    androidX: true
+    androidPackage: com.t3tools.noports.engine
+    iosBundleIdentifier: com.t3tools.noports.engine

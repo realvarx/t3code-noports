@@ -19,6 +19,7 @@ import * as Layer from "effect/Layer";
 
 import * as Electron from "electron";
 
+import { NoportsBinary } from "@t3tools/noports";
 import * as NetService from "@t3tools/shared/Net";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { WindowsPathRegistry, makeWindowsPathReader } from "@t3tools/shared/shell";
@@ -68,6 +69,8 @@ import * as DesktopAppSettings from "./settings/DesktopAppSettings.ts";
 import * as DesktopPreReadyFileSystem from "./app/DesktopPreReadyFileSystem.ts";
 import * as DesktopPreReadyPlatform from "./app/DesktopPreReadyPlatform.ts";
 import * as DesktopShellEnvironment from "./shell/DesktopShellEnvironment.ts";
+import * as DesktopNoportsEnvironment from "./noports/DesktopNoportsEnvironment.ts";
+import * as DesktopNoportsHost from "./noports/DesktopNoportsHost.ts";
 import * as DesktopSshEnvironment from "./ssh/DesktopSshEnvironment.ts";
 import * as DesktopSshPasswordPrompts from "./ssh/DesktopSshPasswordPrompts.ts";
 import * as DesktopState from "./app/DesktopState.ts";
@@ -248,6 +251,15 @@ const layerDesktopLocalEnvironmentAuth = DesktopLocalEnvironmentAuth.layer.pipe(
   Layer.provideMerge(layerDesktopBackend),
 );
 
+const layerDesktopNoports = Layer.unwrap(
+  Effect.gen(function* () {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    return Layer.mergeAll(DesktopNoportsEnvironment.layer, DesktopNoportsHost.layer).pipe(
+      Layer.provide(NoportsBinary.layer({ baseDir: environment.baseDir })),
+    );
+  }),
+).pipe(Layer.provideMerge(layerDesktopServerExposure));
+
 const layerDesktopApplication = Layer.mergeAll(
   DesktopLifecycle.layer,
   layerDesktopAppActivation,
@@ -276,10 +288,11 @@ const layerDesktopApplication = Layer.mergeAll(
       Layer.provide(DesktopManagedPolicy.layer),
     ),
   ),
-  // Updates closes the same tunnels the SSH IPC opens before quitAndInstall.
+  // Updates closes the same tunnels and host daemon the IPC manages before quitAndInstall.
   Layer.provideMerge(layerDesktopSsh),
   Layer.provideMerge(layerDesktopWslBackend),
   Layer.provideMerge(layerDesktopLocalEnvironmentAuth),
+  Layer.provideMerge(layerDesktopNoports),
 );
 
 // Clerk resolves userData before Electron is ready, so it gets the synchronous FileSystem.

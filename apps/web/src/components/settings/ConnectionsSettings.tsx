@@ -1,5 +1,6 @@
 import {
   connectedPairingEndpoints,
+  activeNoportsPairingHost,
   delegatableScopes,
   endpointDefaultPreferenceKey,
   environmentAccessLists,
@@ -113,6 +114,7 @@ import {
   desktopNetworkAccessStateAtom,
   refreshDesktopNetworkAccessState,
 } from "~/state/desktopNetworkAccess";
+import { desktopNoportsHostAtom } from "~/state/desktopNoportsHost";
 import {
   desktopWslAccessStateAtom,
   refreshDesktopWslState,
@@ -157,6 +159,7 @@ import {
   SavedBackendListRow,
 } from "./SavedEnvironmentRows";
 import { AddEnvironmentDialog } from "./AddEnvironmentDialog";
+import { NoportsHostSettingsRow } from "./NoportsHostSettingsRow";
 
 const DEFAULT_TAILSCALE_SERVE_PORT = 443;
 const EMPTY_ADVERTISED_ENDPOINTS: ReadonlyArray<AdvertisedEndpoint> = [];
@@ -390,10 +393,14 @@ function ConnectionsSettingsContent({
   const [createdPairingCredentials, setCreatedPairingCredentials] = useState<
     ReadonlyMap<string, string>
   >(() => new Map());
-  const [newestPairingLinkId, setNewestPairingLinkId] = useState<string | null>(null);
-  const handlePairingLinkCreated = (created: AuthPairingCredentialResult, watched: boolean) => {
+  const [newestLink, setNewestLink] = useState<{ id: string; viaNoports: boolean } | null>(null);
+  const handlePairingLinkCreated = (
+    created: AuthPairingCredentialResult,
+    watched: boolean,
+    viaNoports = false,
+  ) => {
     setCreatedPairingCredentials((current) => new Map(current).set(created.id, created.credential));
-    if (watched) setNewestPairingLinkId(created.id);
+    if (watched) setNewestLink({ id: created.id, viaNoports });
   };
   const [addBackendDialogOpen, setAddBackendDialogOpen] = useState(false);
   const [routeTarget, setRouteTarget] = useState<EnvironmentPresentation | null>(null);
@@ -488,6 +495,12 @@ function ConnectionsSettingsContent({
   );
   const desktopWsl = useEnvironmentQuery(
     showsAccess && canManageLocalBackend && desktopBridge ? desktopWslAccessStateAtom : null,
+    m,
+  );
+  const desktopNoports = useEnvironmentQuery(
+    showsAccess && isPrimaryAccess && desktopBridge?.getNoportsHostState
+      ? desktopNoportsHostAtom
+      : null,
     m,
   );
   const desktopWslState = desktopWsl.data;
@@ -1070,7 +1083,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
             }
           />
         ) : desktopServerExposureState ? (
-          gt`Only this machine can connect, plus your own devices when T3 Connect is on.`
+          gt`Devices on your local network can’t connect directly.`
         ) : (
           gt`Loading…`
         )
@@ -1141,6 +1154,12 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
     />
   ) : null;
   const accessPolicy = accessServerConfig?.managedPolicy;
+  const noportsHost = activeNoportsPairingHost(
+    desktopNoports.data,
+    primaryEnvironmentId,
+    accessEnvironmentId,
+    remoteClientsDenial === undefined && primaryEnvironment?.connection.phase === "connected",
+  );
   const previewTunnelDenial =
     managedCapabilityDenial(accessPolicy, "previewTunnel", m) ??
     (accessPolicy !== undefined && isManagedSettingPath(accessPolicy, "enablePreviewTunnel")
@@ -1161,7 +1180,8 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
               />
             ) : null,
             sharing: {
-              newestLinkId: newestPairingLinkId,
+              newestLinkId: newestLink?.id ?? null,
+              preferNoports: newestLink?.viaNoports ?? false,
               credentials: createdPairingCredentials,
               servedByEnvironment: isPrimaryAccess,
               endpointUrl: desktopServerExposureState?.endpointUrl,
@@ -1170,6 +1190,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
               canEnableNetworkAccess:
                 desktopServerExposureState?.mode === "local-only" &&
                 remoteClientsDenial === undefined,
+              noportsHost,
             },
           })}
           {canReadAccess && connectDeviceRequests.length > 0 ? (
@@ -1300,6 +1321,25 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                 {renderNetworkAccessRow()}
                 {renderEndpointRows()}
                 {renderTailscaleRow()}
+                <NoportsHostSettingsRow
+                  primaryEnvironmentId={primaryEnvironmentId}
+                  hostState={desktopNoports.data}
+                  loadFailed={desktopNoports.error !== null}
+                  onReload={desktopNoports.refresh}
+                  createLink={
+                    canWriteAccess && noportsHost && primaryEnvironmentId ? (
+                      <CreatePairingLink
+                        forNoports
+                        environmentId={primaryEnvironmentId}
+                        delegatableScopes={delegatableScopes(accessSessionState.data)}
+                        onPairingLinkCreated={(created, watched) =>
+                          handlePairingLinkCreated(created, watched, true)
+                        }
+                      />
+                    ) : null
+                  }
+                  remoteClientsDenial={remoteClientsDenial}
+                />
                 {renderWslRow()}
               </>
             ) : canManageLocalBackend ? (

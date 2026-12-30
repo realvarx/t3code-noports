@@ -31,6 +31,7 @@ import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
@@ -293,6 +294,7 @@ import * as ProjectHttp from "./project/http.ts";
 import * as NetService from "@t3tools/shared/Net";
 import * as RelayClient from "@t3tools/shared/relayClient";
 import { manageTailscaleServe } from "@t3tools/tailscale";
+import { manageNoportsDaemon, NoportsBinary } from "@t3tools/noports";
 import * as ServerActivation from "./serverActivation.ts";
 
 // Escaped MCP handoff provenance can exceed find-my-way's 100-character segment default.
@@ -432,6 +434,7 @@ const layerHttpServer = Layer.unwrap(
       authPolicy: EnvironmentAuthPolicy.resolveServerAuthPolicy(config),
       host: config.host,
       tailscaleServeEnabled: config.tailscaleServeEnabled,
+      noportsEnabled: config.noports !== undefined,
       privateNetworkOnly: config.privateNetworkOnly,
     });
     yield* ManagedLimits.closeTailscaleServeTo(policy, { host: bindHost, port: config.port });
@@ -1275,6 +1278,86 @@ export const layerApplication = Layer.unwrap(
           }),
         ).pipe(Layer.provide(NetService.layer))
       : Layer.empty;
+    const layerNoportsDaemon =
+      config.noports !== undefined
+        ? Layer.effectDiscard(
+            Effect.gen(function* () {
+              yield* awaitActivation;
+              const policy = yield* ManagedPolicy.ManagedPolicy;
+              if (!ManagedLimits.allowsRemoteClients(policy)) {
+                yield* Effect.logWarning(
+                  "Skipping NoPorts sshnpd daemon because managed policy disallows remote clients",
+                );
+                return;
+              }
+              const server = yield* HttpServer.HttpServer;
+              const address = server.address;
+              if (typeof address === "string" || !("port" in address)) {
+                return;
+              }
+              const localHost = loopbackUrlHostForAddress(address).toLowerCase();
+              const ipv4LoopbackCandidate =
+                localHost === "127.0.0.1" || localHost === "[::ffff:127.0.0.1]";
+              const net = yield* NetService.NetService;
+              const ipv4Reachable =
+                ipv4LoopbackCandidate &&
+                (yield* net
+                  .hasListenerOnHost(address.port, "127.0.0.1")
+                  .pipe(Effect.orElseSucceed(() => false)));
+              if (!ipv4Reachable) {
+                yield* Effect.logWarning(
+                  "Skipping NoPorts sshnpd daemon because the HTTP listener is not accepting connections on IPv4 loopback (127.0.0.1)",
+                  {
+                    localHost,
+                    port: address.port,
+                  },
+                );
+                return;
+              }
+              const path = yield* Path.Path;
+              const noportsConfig = config.noports!;
+              const handle = yield* manageNoportsDaemon({
+                ...noportsConfig,
+                localPort: address.port,
+                storagePath:
+                  noportsConfig.storagePath ??
+                  path.join(config.stateDir, "noports", noportsConfig.deviceName),
+              }).pipe(
+                Effect.catch((error) =>
+                  Effect.logWarning("Failed to start NoPorts sshnpd daemon", {
+                    daemonAtSign: noportsConfig.daemonAtSign,
+                    deviceName: noportsConfig.deviceName,
+                    reason: error.message,
+                  }).pipe(Effect.as(null)),
+                ),
+              );
+              if (handle !== null) {
+                yield* handle.changes.pipe(
+                  Stream.runForEach((status) =>
+                    status.phase === "running"
+                      ? Effect.logInfo("NoPorts sshnpd daemon ready", {
+                          daemonAtSign: status.daemonAtSign,
+                          deviceName: status.deviceName,
+                          permittedPort: status.permittedPort,
+                        })
+                      : status.phase === "error"
+                        ? Effect.logWarning("NoPorts sshnpd daemon status error", {
+                            daemonAtSign: status.daemonAtSign,
+                            deviceName: status.deviceName,
+                            error: status.error,
+                          })
+                        : Effect.void,
+                  ),
+                  Effect.forkScoped,
+                );
+              }
+            }),
+          ).pipe(
+            Layer.provide(NoportsBinary.layer({ baseDir: config.baseDir })),
+            Layer.provide(ManagedPolicy.layer),
+            Layer.provide(NetService.layer),
+          )
+        : Layer.empty;
     const layerCloudDesiredLinkReconcile = Layer.effectDiscard(
       Effect.gen(function* () {
         const cloudLink = yield* CloudLink.CloudLink;
@@ -1536,6 +1619,7 @@ export const layerApplication = Layer.unwrap(
       Layer.provideMerge(layerRuntimeServices),
       // Serve and session recovery can shut down together while the HTTP listener still owns its port.
       Layer.merge(layerTailscaleServe),
+      Layer.merge(layerNoportsDaemon),
       // One gateway for the sessions that route through it and the /mcp/up route that serves them.
       Layer.provideMerge(
         CommandRelay.layer.pipe(

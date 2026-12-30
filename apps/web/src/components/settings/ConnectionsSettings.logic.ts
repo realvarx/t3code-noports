@@ -254,6 +254,21 @@ export function formatDesktopSshConnectionError(
   return withoutTaggedErrorPrefix.trim() || fallback;
 }
 
+export function formatDesktopNoportsConnectionError(
+  error: unknown,
+  resolve: MessageResolver = mSource,
+): string {
+  const fallback = resolve(msg("Failed to connect via NoPorts."));
+  const rawMessage =
+    error instanceof Error ? (thrownErrorMessage(error, resolve) ?? error.message) : fallback;
+  const withoutIpcPrefix = rawMessage.replace(
+    /^Error invoking remote method 'desktop:ensure-noports-environment':\s*/u,
+    "",
+  );
+  const withoutTaggedErrorPrefix = withoutIpcPrefix.replace(/^Noports[A-Za-z]+Error:\s*/u, "");
+  return withoutTaggedErrorPrefix.trim() || fallback;
+}
+
 /** A loopback server advertises a direct endpoint only once its Tailscale Serve URL answers. */
 export function isServerNetworkAccessible(input: {
   readonly authPolicy: ServerAuthPolicy | null;

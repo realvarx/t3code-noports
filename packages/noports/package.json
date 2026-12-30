@@ -1,0 +1,26 @@
+{
+  "name": "@t3tools/noports",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./binary": "./src/binary.ts",
+    "./clientTunnel": "./src/clientTunnel.ts",
+    "./daemon": "./src/daemon.ts",
+    "./identity": "./src/identity.ts",
+    "./pairing": "./src/pairing.ts",
+    "./relay": "./src/relay.ts",
+    "./validation": "./src/validation.ts"
+  },
+  "dependencies": {
+    "@t3tools/contracts": "workspace:*",
+    "@t3tools/shared": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/platform-node": "catalog:",
+    "@effect/vitest": "catalog:",
+    "@types/node": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

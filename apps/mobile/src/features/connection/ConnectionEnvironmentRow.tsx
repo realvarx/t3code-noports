@@ -3,7 +3,13 @@ import { msg, useGT, useMessages } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { ConnectionTraceId } from "./ConnectionTraceId";
 import { SymbolView } from "../../components/ui/AppSymbol";
-import { hasSavedBearerRoute, hostFreezeNotice } from "@t3tools/client-runtime/connection";
+import {
+  connectionRoutes,
+  hasSavedBearerRoute,
+  hostFreezeNotice,
+  isLearned,
+  routeHttpBaseUrl,
+} from "@t3tools/client-runtime/connection";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
@@ -65,12 +71,6 @@ export function ConnectionEnvironmentRow(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
-  const [localUrl, setLocalUrl] = useState(props.environment.displayUrl);
-  const url = props.draftUrl ?? localUrl;
-  const setUrl = (nextUrl: string) => {
-    setLocalUrl(nextUrl);
-    props.onDraftUrlChange?.(props.environment.environmentId, nextUrl);
-  };
   const serverConfig = useAtomValue(
     serverEnvironment.configValueAtom(props.environment.environmentId),
   );
@@ -78,7 +78,30 @@ export function ConnectionEnvironmentRow(props: {
   const presentation = useAtomValue(
     environmentPresentations.presentationAtom(props.environment.environmentId),
   );
-  const canRetry = presentation !== null && hasSavedBearerRoute(presentation.entry);
+  const savedBearerRoute =
+    presentation === null
+      ? undefined
+      : connectionRoutes(presentation.entry).find(
+          (route) => !isLearned(route) && route.target._tag === "BearerConnectionTarget",
+        );
+  const savedBearerUrl =
+    savedBearerRoute !== undefined ? (routeHttpBaseUrl(savedBearerRoute) ?? null) : null;
+  const [localUrl, setLocalUrl] = useState(savedBearerUrl ?? props.environment.displayUrl);
+  const effectiveLocalUrl =
+    savedBearerUrl !== null && localUrl.startsWith("noports://") ? savedBearerUrl : localUrl;
+  const url = props.draftUrl ?? effectiveLocalUrl;
+  const setUrl = (nextUrl: string) => {
+    setLocalUrl(nextUrl);
+    props.onDraftUrlChange?.(props.environment.environmentId, nextUrl);
+  };
+  const hasBearerRoute = presentation !== null && hasSavedBearerRoute(presentation.entry);
+  const hasNoportsRoute =
+    presentation !== null &&
+    connectionRoutes(presentation.entry).some(
+      (route) => route.target._tag === "NoportsConnectionTarget",
+    );
+  const isNoportsOnly = hasNoportsRoute && !hasBearerRoute && !props.environment.isRelayManaged;
+  const canRetry = hasBearerRoute || hasNoportsRoute;
   const { diagnosis } = useConnectionDiagnosis(props.environment.environmentId, presentation);
   const enabled = props.environment.isEnabled && !unsupported;
   const statusLabel = connectionStatusLabel(props.environment, m);
@@ -253,6 +276,10 @@ export function ConnectionEnvironmentRow(props: {
             <Text className="text-sm text-foreground-muted">
               {gt`Managed by ${{ product: "T3 Connect" }}. Tunnel details update automatically.`}
             </Text>
+          ) : isNoportsOnly ? (
+            <Text className="text-sm text-foreground-muted">
+              {gt`Connected over NoPorts (${{ route: props.environment.displayUrl }}). Remove and re-pair to change tunnel settings.`}
+            </Text>
           ) : (
             <ConnectionFormField
               label="URL"
@@ -267,7 +294,7 @@ export function ConnectionEnvironmentRow(props: {
 
           {Platform.OS === "android" ? (
             <View className="flex-row items-center justify-end gap-2">
-              {props.environment.isRelayManaged ? null : (
+              {props.environment.isRelayManaged || isNoportsOnly ? null : (
                 <View className="flex-1">
                   <Button
                     label={gt`Save`}
@@ -295,7 +322,7 @@ export function ConnectionEnvironmentRow(props: {
             </View>
           ) : (
             <View className="flex-row justify-end gap-2">
-              {props.environment.isRelayManaged ? null : (
+              {props.environment.isRelayManaged || isNoportsOnly ? null : (
                 <Pressable
                   className="min-h-[42px] flex-1 flex-row items-center justify-center gap-1.5 rounded-[14px] bg-primary px-3.5 py-2.5 active:opacity-70"
                   onPress={handleSave}

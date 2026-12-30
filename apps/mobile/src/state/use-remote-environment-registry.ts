@@ -1,6 +1,7 @@
 import * as Dialog from "../components/ui/Dialog";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useAtomValue } from "@effect/atom-react";
+import type { ConnectionOnboarding } from "@t3tools/client-runtime/connection";
 import { Discovery } from "@t3tools/client-runtime/relay";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
@@ -26,7 +27,10 @@ import {
 } from "./remote-environment-projections";
 import { serverEnvironment } from "./server";
 import { relayEnvironmentDiscovery } from "./relay";
-import { connectPairingUrl as connectPairingUrlCommand } from "../connection/onboarding";
+import {
+  connectNoports as connectNoportsCommand,
+  connectPairingUrl as connectPairingUrlCommand,
+} from "../connection/onboarding";
 import { openAccount as openAccountSheet } from "../features/layout/account-presentation";
 
 const RELAY_REMOVAL_ACCOUNT_NOTE: Record<Discovery.RelayEnvironmentRegistration, string | Msg> = {
@@ -74,6 +78,32 @@ export async function pairEnvironment(
   }
   const error = Cause.squash(result.cause);
   const message = errorDisplayMessage(error, m) ?? m(msg("Failed to pair with the environment."));
+  if (
+    error !== null &&
+    typeof error === "object" &&
+    "reason" in error &&
+    error.reason === "unsupported"
+  ) {
+    Dialog.alert(m(msg("Client not supported")), message);
+    return { ok: false, error: null };
+  }
+  return { ok: false, error: message };
+}
+
+/** Pairs with an environment over an E2EE post-quantum NoPorts tunnel and saves it. */
+export async function pairNoportsEnvironment(
+  input: ConnectionOnboarding.NoportsConnectionInput,
+): Promise<PairingOutcome> {
+  const m = await getMessages();
+  const result = await runAtomCommand(appAtomRegistry, connectNoportsCommand, input, {
+    reportFailure: false,
+  });
+  if (AsyncResult.isSuccess(result)) {
+    return { ok: true, error: null };
+  }
+  const error = Cause.squash(result.cause);
+  const message =
+    errorDisplayMessage(error, m) ?? m(msg("Failed to pair with the NoPorts environment."));
   if (
     error !== null &&
     typeof error === "object" &&
@@ -184,6 +214,9 @@ export function useRemoteConnections() {
   const onConnectPress = (pairingUrl?: string, expectedEnvironmentId?: EnvironmentId) =>
     pairEnvironment(pairingUrl ?? connectionPairingUrl, expectedEnvironmentId);
 
+  const onConnectNoportsPress = (input: ConnectionOnboarding.NoportsConnectionInput) =>
+    pairNoportsEnvironment(input);
+
   const onReconnectEnvironment = useRetryEnvironment();
   const onSetEnvironmentEnabled = (environmentId: EnvironmentId, enabled: boolean) =>
     controller.setEnvironmentEnabled(environmentId, enabled);
@@ -248,6 +281,7 @@ export function useRemoteConnections() {
     connectedEnvironmentCount: connectedEnvironments.length,
     onChangeConnectionPairingUrl,
     onConnectPress,
+    onConnectNoportsPress,
     onReconnectEnvironment,
     onSetEnvironmentEnabled,
     onSetEnvironmentPinned,

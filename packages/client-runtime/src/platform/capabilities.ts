@@ -4,11 +4,17 @@ import type {
   DesktopSshEnvironmentBootstrap,
   DesktopSshEnvironmentTarget,
 } from "@t3tools/contracts/ipc";
+import type {
+  NoportsEnvironmentBootstrap,
+  NoportsEnvironmentTarget,
+} from "@t3tools/contracts/noports";
+import { msg } from "gt-i18n";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type * as Option from "effect/Option";
 
-import type { ConnectionAttemptError } from "../connection/model.ts";
+import { ConnectionBlockedError, type ConnectionAttemptError } from "../connection/model.ts";
+import { translatableDetail } from "../errors/translatable.ts";
 
 export interface PreparedSshEnvironment {
   readonly bootstrap: DesktopSshEnvironmentBootstrap;
@@ -120,3 +126,37 @@ export class SshEnvironmentGateway extends Context.Service<
     ) => Effect.Effect<void, ConnectionAttemptError>;
   }
 >()("@t3tools/client-runtime/platform/capabilities/SshEnvironmentGateway") {}
+
+export interface PreparedNoportsEnvironment {
+  readonly bootstrap: NoportsEnvironmentBootstrap;
+}
+
+export interface NoportsEnvironmentGatewayService {
+  /** Opens or reuses a warm local loopback tunnel to the NoPorts daemon. */
+  readonly prepare: (input: {
+    readonly connectionId?: string;
+    readonly expectedEnvironmentId?: EnvironmentId;
+    readonly target: NoportsEnvironmentTarget;
+  }) => Effect.Effect<PreparedNoportsEnvironment, ConnectionAttemptError>;
+  readonly disconnect: (
+    target: NoportsEnvironmentTarget,
+  ) => Effect.Effect<void, ConnectionAttemptError>;
+}
+
+const unsupportedNoportsGateway: NoportsEnvironmentGatewayService = {
+  prepare: () =>
+    Effect.fail(
+      new ConnectionBlockedError({
+        reason: "unsupported",
+        ...translatableDetail(
+          msg`${{ feature: "NoPorts" }} environments are only available in the desktop and mobile apps.`,
+        ),
+      }),
+    ),
+  disconnect: () => Effect.void,
+};
+
+export class NoportsEnvironmentGateway extends Context.Reference<NoportsEnvironmentGatewayService>(
+  "@t3tools/client-runtime/platform/capabilities/NoportsEnvironmentGateway",
+  { defaultValue: () => unsupportedNoportsGateway },
+) {}

@@ -44,6 +44,7 @@ import * as DesktopRemoteUpdates from "../updates/DesktopRemoteUpdates.ts";
 import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
 import * as DesktopSnapShot from "../snapShot/DesktopSnapShot.ts";
 import * as DesktopTray from "../window/DesktopTray.ts";
+import * as DesktopNoportsHost from "../noports/DesktopNoportsHost.ts";
 import * as DesktopWslBackend from "../wsl/DesktopWslBackend.ts";
 import * as DesktopWslEnvironment from "../wsl/DesktopWslEnvironment.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
@@ -495,11 +496,13 @@ const scopedProgram = Effect.scoped(
     const shutdown = yield* DesktopShutdown.DesktopShutdown;
     const rendererHistory = yield* DesktopRendererHistory.DesktopRendererHistory;
     const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
+    const noportsHost = yield* DesktopNoportsHost.DesktopNoportsHost;
 
     yield* Effect.addFinalizer(() =>
-      // Quit can outrun layer finalizers; stop pooled backends here so they receive SIGTERM before OS teardown.
-      stopAllPoolInstances().pipe(
-        Effect.andThen(serverExposure.disableRetiredTailscaleServe),
+      // Quit can outrun layer finalizers; stop pooled backends and sshnpd here so they receive SIGTERM before OS teardown.
+      noportsHost.stop.pipe(
+        Effect.ensuring(stopAllPoolInstances()),
+        Effect.ensuring(serverExposure.disableRetiredTailscaleServe),
         Effect.ensuring(rendererHistory.shutdown),
         Effect.ensuring(shutdown.markComplete),
         Effect.withSpan("desktop.app.shutdown"),

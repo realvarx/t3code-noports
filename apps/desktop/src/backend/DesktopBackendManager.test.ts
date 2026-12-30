@@ -150,6 +150,7 @@ interface MakeInstanceInput {
   readonly backendOutputLog?: Partial<DesktopObservability.DesktopBackendOutputLogShape>;
   readonly onReady?: Effect.Effect<void>;
   readonly onShutdown?: Effect.Effect<void>;
+  readonly onLoopbackChange?: DesktopBackendManager.BackendInstanceSpec["onLoopbackChange"];
   readonly onStateDirOwned?: Effect.Effect<void>;
   readonly onMigrationProgress?: (
     progress: { current: number; total: number } | null,
@@ -215,6 +216,7 @@ function makeTestInstance(input: MakeInstanceInput) {
     configResolve: input.configResolve ?? Effect.succeed(input.config ?? baseConfig),
     ...(input.onReady ? { onReady: () => input.onReady! } : {}),
     ...(input.onShutdown ? { onShutdown: () => input.onShutdown! } : {}),
+    ...(input.onLoopbackChange ? { onLoopbackChange: input.onLoopbackChange } : {}),
     ...(input.onStateDirOwned ? { onStateDirOwned: () => input.onStateDirOwned! } : {}),
     ...(input.onPreflightFailed ? { onPreflightFailed: input.onPreflightFailed } : {}),
     ...(input.onStartupFailure ? { onStartupFailure: input.onStartupFailure } : {}),
@@ -317,6 +319,58 @@ describe("DesktopBackendManager", () => {
       yield* TestClock.adjust(Duration.seconds(1));
 
       assert.isTrue(yield* Deferred.isDone(ready));
+      yield* instance.stop();
+    }),
+  );
+
+  it.effect("checks the WSL launch on Windows loopback and withdraws it on exit", () =>
+    Effect.gen(function* () {
+      const routes = yield* Queue.unbounded<DesktopBackendManager.BackendLoopback | null>();
+      const exit = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
+      const forwarded = yield* Ref.make(false);
+      const loopbackProbe = yield* Deferred.make<string>();
+      const instance = yield* makeTestInstance({
+        config: {
+          ...pollingConfig,
+          runningDistro: "Ubuntu",
+          httpBaseUrl: new URL("http://172.27.0.99:3773"),
+          readinessProbe: Effect.succeed({
+            path: "/launch-proof",
+            accept: (body) => Effect.succeed(body === "this launch"),
+          }),
+        },
+        onLoopbackChange: (route) => Queue.offer(routes, route).pipe(Effect.asVoid),
+        spawnerLayer: Layer.succeed(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Effect.succeed(makeProcess({ exitCode: Deferred.await(exit) })),
+          ),
+        ),
+        httpClientLayer: layerHttpClient((request) =>
+          Effect.gen(function* () {
+            const loopback = new URL(request.url).hostname === "127.0.0.1";
+            if (loopback) yield* Deferred.succeed(loopbackProbe, request.url);
+            const current = !loopback || (yield* Ref.get(forwarded));
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response(current ? "this launch" : "another launch"),
+            );
+          }),
+        ),
+      });
+      yield* instance.start;
+      const target = yield* Queue.take(routes);
+      assert.equal(target?.port, 3773);
+      if (!target?.waitForForwarding) return assert.fail("Missing WSL forwarding check");
+      const forwarding = yield* target.waitForForwarding.pipe(Effect.forkChild);
+      assert.equal(yield* Deferred.await(loopbackProbe), "http://127.0.0.1:3773/launch-proof");
+      yield* TestClock.adjust(Duration.seconds(11));
+      assert.isUndefined(forwarding.pollUnsafe());
+      yield* Ref.set(forwarded, true);
+      yield* TestClock.adjust(Duration.seconds(1));
+      yield* Fiber.join(forwarding);
+      yield* Deferred.succeed(exit, ChildProcessSpawner.ExitCode(0));
+      assert.isNull(yield* Queue.take(routes));
       yield* instance.stop();
     }),
   );

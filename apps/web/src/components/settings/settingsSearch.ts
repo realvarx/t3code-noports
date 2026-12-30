@@ -1699,6 +1699,15 @@ const SETTINGS_ROWS = [
     localBackendManagementOnly: true,
   },
   {
+    id: "noports-host",
+    title: msg("NoPorts (Atsign)"),
+    to: "/settings/access",
+    targetId: "noports-host",
+    searchTerms: [msg("atsign noports sshnpd tunnel post quantum relay zero open ports qr")],
+    desktopOnly: true,
+    localBackendManagementOnly: true,
+  },
+  {
     id: "wsl-backend",
     title: msg("WSL backend"),
     to: "/settings/access",

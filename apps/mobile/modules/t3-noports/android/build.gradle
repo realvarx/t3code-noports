@@ -1,0 +1,41 @@
+apply plugin: 'com.android.library'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+group = 'com.t3tools.noports'
+version = '0.0.0'
+
+android {
+  namespace 'expo.modules.t3noports'
+  compileSdk rootProject.ext.compileSdkVersion
+
+  defaultConfig {
+    minSdkVersion rootProject.ext.minSdkVersion
+    targetSdkVersion rootProject.ext.targetSdkVersion
+    consumerProguardFiles 'consumer-rules.pro'
+  }
+}
+
+def flutterRepoDir = file("${projectDir}/../flutter_engine/build/host/outputs/repo")
+if (!flutterRepoDir.exists()) {
+  def buildScript = file("${projectDir}/../scripts/build-flutter-android.sh")
+  if (buildScript.exists()) {
+    logger.lifecycle("Building embedded Flutter NoPorts Android AARs via ${buildScript}...")
+    def proc = ["bash", buildScript.absolutePath].execute(null, buildScript.parentFile)
+    proc.waitForProcessOutput(System.out, System.err)
+    if (proc.exitValue() != 0) {
+      throw new GradleException(
+        "Failed to build Flutter NoPorts Android AARs. Run apps/mobile/modules/t3-noports/scripts/build-flutter-android.sh manually."
+      )
+    }
+  } else {
+    throw new GradleException(
+      "Flutter NoPorts Android AAR repository missing at ${flutterRepoDir}. Run apps/mobile/modules/t3-noports/scripts/build-flutter-android.sh first."
+    )
+  }
+}
+
+dependencies {
+  implementation project(':expo-modules-core')
+  debugImplementation 'com.t3tools.noports.engine:flutter_debug:1.0'
+  releaseImplementation 'com.t3tools.noports.engine:flutter_release:1.0'
+}

@@ -28,6 +28,7 @@ const EXPORT_WORKSPACES = [
   "packages/effect-acp",
   "packages/effect-codex-app-server",
   "packages/shared",
+  "packages/noports",
   "packages/ssh",
   "packages/tailscale",
   "packages/provider-core",

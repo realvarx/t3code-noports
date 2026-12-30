@@ -3,6 +3,7 @@ import { translatableDetail } from "../errors/translatable.ts";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import { noportsTargetCanonicalKey } from "@t3tools/contracts/noports";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -51,6 +52,14 @@ function routeConnectionKey(
     if (profile?._tag !== "SshConnectionProfile") return null;
     const { alias, hostname, username, port } = profile.target;
     return JSON.stringify([target._tag, target.environmentId, alias, hostname, username, port]);
+  }
+  if (target._tag === "NoportsConnectionTarget") {
+    if (profile?._tag !== "NoportsConnectionProfile") return null;
+    return JSON.stringify([
+      target._tag,
+      target.environmentId,
+      noportsTargetCanonicalKey(profile.target),
+    ]);
   }
   const baseUrls =
     target._tag === "PrimaryConnectionTarget"

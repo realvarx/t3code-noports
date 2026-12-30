@@ -681,4 +681,55 @@ describe("WebRTC device streams", () => {
     expect(events.onStatus).toHaveBeenLastCalledWith("error", expect.any(String));
     client.stop();
   });
+
+  it("blocks WebRTC completely when access.disableWebRtc is enabled (e.g. NoPorts exclusive transport)", async () => {
+    vi.useFakeTimers();
+    const peerCtor = vi.fn();
+    vi.stubGlobal("RTCPeerConnection", peerCtor);
+    vi.stubGlobal("RTCRtpReceiver", { getCapabilities: () => ({ codecs: [] }) });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve(Response.json({ serial: "sim", stream: { transport: "webrtc" } })),
+      ),
+    );
+    class FakeSocket {
+      static OPEN = 1;
+      readyState = 1;
+      binaryType = "";
+      onopen: (() => void) | null = null;
+      onmessage: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      send = vi.fn();
+      close = vi.fn();
+    }
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const events = {
+      onStatus: vi.fn(),
+      onScreen: vi.fn(),
+      onUnauthorized: vi.fn(),
+      onMjpegFallback: vi.fn(),
+      onInputConnected: vi.fn(),
+    };
+    const client = createDeviceStreamClient(
+      {
+        platform: "ios",
+        deviceId: "session-1",
+        access: {
+          httpBase: "http://127.0.0.1:41234/api/device-hub",
+          wsBase: "ws://127.0.0.1:41234/api/device-hub",
+          credentials: false,
+          query: { wsTicket: "ticket" },
+          disableWebRtc: true,
+        },
+      },
+      { present: vi.fn(() => true) },
+      events,
+    );
+    client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(peerCtor).not.toHaveBeenCalled();
+    expect(events.onStatus).toHaveBeenLastCalledWith("error", expect.stringContaining("NoPorts"));
+    client.stop();
+  });
 });

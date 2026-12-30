@@ -1,5 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { DEFAULT_DESKTOP_NOPORTS_HOST_CONFIG } from "@t3tools/contracts/noports";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -26,6 +27,7 @@ const DesktopSettingsPatch = Schema.Struct({
     ),
   ),
   mainWindowMaximized: Schema.optionalKey(Schema.Boolean),
+  noportsHost: Schema.optionalKey(Schema.Unknown),
   serverExposureMode: Schema.optionalKey(Schema.Literals(["local-only", "network-accessible"])),
   tailscaleServeEnabled: Schema.optionalKey(Schema.Boolean),
   tailscaleServePort: Schema.optionalKey(Schema.Number),
@@ -255,6 +257,7 @@ describe("DesktopSettings", () => {
           localEnvironmentEnabled: true,
           mainWindowBounds: null,
           mainWindowMaximized: false,
+          noportsHost: DEFAULT_DESKTOP_NOPORTS_HOST_CONFIG,
           serverExposureMode: "local-only",
           tailscaleServeEnabled: false,
           tailscaleServePort: 443,
@@ -285,6 +288,7 @@ describe("DesktopSettings", () => {
           localEnvironmentEnabled: true,
           mainWindowBounds: null,
           mainWindowMaximized: false,
+          noportsHost: DEFAULT_DESKTOP_NOPORTS_HOST_CONFIG,
           serverExposureMode: "local-only",
           tailscaleServeEnabled: false,
           tailscaleServePort: 443,
@@ -389,6 +393,96 @@ describe("DesktopSettings", () => {
         const loaded = yield* settings.load;
         assert.equal(loaded.wslBackendEnabled, true);
         assert.equal(loaded.wslDistro, "Ubuntu-22.04");
+      }),
+    ),
+  );
+
+  it.effect("keeps a disabled draft when explicit NoPorts targets or safeguards are damaged", () =>
+    withSettings(
+      Effect.gen(function* () {
+        const settings = yield* DesktopAppSettings.DesktopAppSettings;
+        const base = { enabled: true, daemonAtSign: "@desktop", managers: ["@phone"] };
+        yield* writeSettingsPatch({ noportsHost: base });
+        assert.isTrue((yield* settings.load).noportsHost.enabled);
+        for (const [field, value] of [
+          ["only443", null],
+          ["requireEnrollmentSignature", 1],
+          ["strictPostQuantum", "true"],
+          ["deviceName", "bad name"],
+          ["rootDomain", "invalid"],
+          ["relayAtSign", "!!"],
+          ["managers", ["@phone", "?"]],
+        ] as const) {
+          yield* writeSettingsPatch({ noportsHost: { ...base, [field]: value } });
+          const draft = yield* settings.load;
+          assert.isFalse(draft.noportsHost.enabled, field);
+          assert.deepEqual(draft.noportsHostReview, [field]);
+          assert.equal(draft.noportsHost.daemonAtSign, base.daemonAtSign);
+        }
+        yield* writeSettingsPatch({
+          noportsHost: { ...base, managers: ["?"], rootDomain: "invalid", strictPostQuantum: 1 },
+        });
+        const damaged = yield* settings.load;
+        assert.isFalse(damaged.noportsHost.enabled);
+        assert.deepEqual(damaged.noportsHostReview, [
+          "managers",
+          "rootDomain",
+          "strictPostQuantum",
+        ]);
+        yield* settings.setWslBackendEnabled(true);
+        const review = yield* settings.load;
+        assert.deepEqual(review.noportsHostReview, damaged.noportsHostReview);
+        yield* settings.setNoportsHost({
+          ...review.noportsHost,
+          ...base,
+          rootDomain: "root.example.org",
+        });
+        const fixed = yield* settings.load;
+        assert.isUndefined(fixed.noportsHostReview);
+        assert.isTrue(fixed.noportsHost.enabled);
+        assert.equal(fixed.noportsHost.rootDomain, "root.example.org");
+      }),
+    ),
+  );
+
+  it.effect("persists and normalizes noportsHost settings across reload", () =>
+    withSettings(
+      Effect.gen(function* () {
+        const settings = yield* DesktopAppSettings.DesktopAppSettings;
+        const saved = yield* settings.setNoportsHost({
+          enabled: true,
+          daemonAtSign: "Host_Box",
+          managers: ["Alice", "@alice", "@BOB"],
+          deviceName: "studio",
+          relayAtSign: "RV_AM",
+          rootDomain: "ROOT.ATSIGN.ORG",
+          only443: true,
+          strictPostQuantum: true,
+          requireEnrollmentSignature: true,
+        });
+        assert.isTrue(saved.changed);
+        assert.deepEqual(saved.settings.noportsHost, {
+          enabled: true,
+          daemonAtSign: "@host_box",
+          managers: ["@alice", "@bob"],
+          deviceName: "studio",
+          relayAtSign: "@rv_am",
+          rootDomain: "root.atsign.org",
+          only443: true,
+          strictPostQuantum: true,
+          requireEnrollmentSignature: true,
+        });
+
+        const reloaded = yield* settings.load;
+        assert.deepEqual(reloaded.noportsHost, saved.settings.noportsHost);
+
+        // Missing managers forces enabled=false during normalization.
+        const forcedOff = yield* settings.setNoportsHost({
+          ...saved.settings.noportsHost,
+          enabled: true,
+          managers: [],
+        });
+        assert.isFalse(forcedOff.settings.noportsHost.enabled);
       }),
     ),
   );

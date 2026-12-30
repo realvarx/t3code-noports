@@ -31,6 +31,7 @@ import * as DesktopHomeOwner from "./DesktopHomeOwner.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopLifecycle from "../app/DesktopLifecycle.ts";
 import * as DesktopObservability from "../app/DesktopObservability.ts";
+import * as DesktopNoportsHost from "../noports/DesktopNoportsHost.ts";
 import * as DesktopState from "../app/DesktopState.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopTelemetryPublisher from "../telemetry/DesktopTelemetryPublisher.ts";
@@ -308,7 +309,9 @@ export const layer = Layer.effect(
       Effect.provideContext(homeOwnerContext),
     );
 
+    const noportsHost = yield* DesktopNoportsHost.DesktopNoportsHost;
     const primary = yield* DesktopBackendManager.makeBackendInstance({
+      onLoopbackChange: noportsHost.setBackend,
       id: DesktopBackendManager.PRIMARY_INSTANCE_ID,
       // Resolve lazily: startup loads persisted settings after pool initialization.
       label: configuration.resolvePrimaryLabel,

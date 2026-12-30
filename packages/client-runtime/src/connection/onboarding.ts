@@ -3,6 +3,7 @@ import { detailFromError, translatableDetail } from "../errors/translatable.ts";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import type { DesktopSshEnvironmentTarget } from "@t3tools/contracts/ipc";
+import type { NoportsEnvironmentTarget } from "@t3tools/contracts/noports";
 import { resolveRemotePairingTarget } from "@t3tools/shared/remote";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -33,6 +34,8 @@ import {
   type ConnectionCatalogEntry,
   type ConnectionCredential,
   DpopConnectionCredential,
+  NoportsConnectionProfile,
+  NoportsConnectionRegistration,
   SshConnectionProfile,
   SshConnectionRegistration,
 } from "./catalog.ts";
@@ -42,6 +45,7 @@ import {
   BearerConnectionTarget,
   ConnectionBlockedError,
   ConnectionTransientError,
+  NoportsConnectionTarget,
   SshConnectionTarget,
   type ConnectionAttemptError,
 } from "./model.ts";
@@ -54,6 +58,7 @@ import {
   connectionRouteId,
   connectionRoutes,
   isRelayLearnedRoute,
+  noportsTargetKey,
   routeEntry,
   signsInThroughConnect,
   sshTargetKey,
@@ -71,6 +76,15 @@ export interface SshConnectionInput {
   readonly target: DesktopSshEnvironmentTarget;
   readonly label?: string;
   readonly expectedEnvironmentId?: EnvironmentId;
+}
+
+export interface NoportsConnectionInput {
+  readonly target: NoportsEnvironmentTarget;
+  readonly pairingCode?: string;
+  readonly label?: string;
+  readonly expectedEnvironmentId?: EnvironmentId;
+  /** Keep known-address protection enabled even when `expectedEnvironmentId` is supplied from a pairing link. */
+  readonly enforceKnownAddress?: boolean;
 }
 
 export interface DirectPairingInput {
@@ -95,6 +109,12 @@ export class ConnectionOnboarding extends Context.Service<
     >;
     readonly registerSsh: (
       input: SshConnectionInput,
+    ) => Effect.Effect<
+      EnvironmentId,
+      ConnectionAttemptError | Persistence.ConnectionPersistenceError
+    >;
+    readonly registerNoports: (
+      input: NoportsConnectionInput,
     ) => Effect.Effect<
       EnvironmentId,
       ConnectionAttemptError | Persistence.ConnectionPersistenceError
@@ -541,12 +561,184 @@ const registerSshConnection = Effect.fn(
   );
 });
 
+const prepareNoportsRegistration = Effect.fn(
+  "clientRuntime.connection.onboarding.prepareNoportsRegistration",
+)(function* (input: NoportsConnectionInput) {
+  const gateway = yield* ClientCapabilities.NoportsEnvironmentGateway;
+  const presentation = yield* ClientCapabilities.ClientPresentation;
+  const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+  const requestedKey = noportsTargetKey(input.target);
+  const existingEntries = yield* SubscriptionRef.get(registry.entries);
+  const alreadyOwned = [...existingEntries.values()].some((entry) =>
+    connectionRoutes(entry).some(
+      (route) =>
+        Option.isSome(route.profile) &&
+        route.profile.value._tag === "NoportsConnectionProfile" &&
+        noportsTargetKey(route.profile.value.target) === requestedKey,
+    ),
+  );
+  const prepared = yield* gateway.prepare({
+    target: input.target,
+    ...(input.expectedEnvironmentId === undefined
+      ? {}
+      : { expectedEnvironmentId: input.expectedEnvironmentId }),
+  });
+
+  const releaseIfProvisional = alreadyOwned
+    ? Effect.void
+    : gateway.disconnect(prepared.bootstrap.target).pipe(Effect.ignore);
+
+  return yield* Effect.gen(function* () {
+    const descriptor = yield* fetchRemoteEnvironmentDescriptor({
+      httpBaseUrl: prepared.bootstrap.httpBaseUrl,
+    }).pipe(Effect.mapError(mapRemoteEnvironmentError));
+
+    if (
+      input.expectedEnvironmentId !== undefined &&
+      descriptor.environmentId !== input.expectedEnvironmentId
+    ) {
+      return yield* differentMachineError(descriptor.label);
+    }
+
+    const connectionId = `noports:${descriptor.environmentId}:${noportsTargetKey(prepared.bootstrap.target)}`;
+    const label =
+      input.label?.trim() ||
+      descriptor.label ||
+      `${prepared.bootstrap.target.daemonAtSign}/${prepared.bootstrap.target.deviceName}`;
+    const route = {
+      target: new NoportsConnectionTarget({
+        environmentId: descriptor.environmentId,
+        label,
+        connectionId,
+      }),
+      profile: new NoportsConnectionProfile({
+        connectionId,
+        environmentId: descriptor.environmentId,
+        label,
+        target: prepared.bootstrap.target,
+      }),
+    };
+
+    if (input.expectedEnvironmentId === undefined || input.enforceKnownAddress === true) {
+      yield* registry.assertKnownAddress({ ...route, profile: Option.some(route.profile) });
+    }
+
+    const compatibilityError = orchestrationProtocolCompatibilityError(descriptor);
+    if (compatibilityError !== null && compatibilityError.serverUpdateRequired !== true) {
+      return yield* compatibilityError;
+    }
+
+    const pairingCredential = (input.pairingCode ?? prepared.bootstrap.pairingToken ?? "").trim();
+    if (pairingCredential.length === 0) {
+      return yield* new ConnectionBlockedError({
+        reason: "authentication",
+        ...translatableDetail(msg("A pairing code is required to connect over NoPorts.")),
+      });
+    }
+
+    const signer = yield* Effect.serviceOption(ManagedRelay.ManagedRelayDpopSigner);
+    const dpopProof =
+      descriptor.capabilities.accessTokenRenewal === true && Option.isSome(signer)
+        ? Option.some(
+            yield* signer.value
+              .createProof({
+                method: "POST",
+                url: environmentEndpointUrl(prepared.bootstrap.httpBaseUrl, "/oauth/token"),
+              })
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ConnectionBlockedError({
+                      reason: "authentication",
+                      ...translatableDetail(
+                        msg`Could not sign the DPoP proof for NoPorts pairing: ${{
+                          cause: cause.message,
+                        }}`,
+                      ),
+                    }),
+                ),
+              ),
+          )
+        : Option.none<string>();
+
+    if (Option.isSome(dpopProof)) {
+      const access = yield* exchangeRemoteDpopAccessToken({
+        httpBaseUrl: prepared.bootstrap.httpBaseUrl,
+        credential: pairingCredential,
+        clientMetadata: presentation.metadata,
+        dpopProof: dpopProof.value,
+      }).pipe(
+        Effect.mapError((error) =>
+          error._tag === "EnvironmentAuthInvalidError" && error.dpopFailureReason !== undefined
+            ? mapRemoteDpopEnvironmentError(error, "direct")
+            : mapRemoteEnvironmentError(error),
+        ),
+      );
+      return {
+        registration: new NoportsConnectionRegistration({
+          ...route,
+          credential: new DpopConnectionCredential({
+            accessToken: access.access_token,
+            expiresAtEpochMs: (yield* Clock.currentTimeMillis) + access.expires_in * 1_000,
+          }),
+        }),
+        releaseIfProvisional,
+      };
+    }
+
+    const access = yield* bootstrapRemoteBearerSession({
+      httpBaseUrl: prepared.bootstrap.httpBaseUrl,
+      credential: pairingCredential,
+      clientMetadata: presentation.metadata,
+    }).pipe(Effect.mapError(mapRemoteEnvironmentError));
+
+    return {
+      registration: new NoportsConnectionRegistration({
+        ...route,
+        credential: new BearerConnectionCredential({
+          token: access.access_token,
+        }),
+      }),
+      releaseIfProvisional,
+    };
+  }).pipe(Effect.onError(() => releaseIfProvisional));
+});
+
+const registerNoportsConnection = Effect.fn(
+  "clientRuntime.connection.onboarding.registerNoportsConnection",
+)(function* (input: NoportsConnectionInput) {
+  const { registration, releaseIfProvisional } = yield* prepareNoportsRegistration(input);
+  const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+  const knownAddressOnly =
+    input.expectedEnvironmentId === undefined || input.enforceKnownAddress === true;
+  const registered = yield* registry
+    .register(registration, { knownAddressOnly })
+    .pipe(Effect.onError(() => releaseIfProvisional));
+  if (!registered) {
+    yield* releaseIfProvisional;
+    return yield* new ConnectionBlockedError({
+      reason: "configuration",
+      ...translatableDetail(
+        msg(
+          "This environment is already managed by this app and cannot be registered over NoPorts.",
+        ),
+      ),
+    });
+  }
+  yield* registry.setCompatibility(registration.target.environmentId, null);
+  yield* registry
+    .setEnabled(registration.target.environmentId, true)
+    .pipe(Effect.catchTags({ EnvironmentNotRegisteredError: () => Effect.void }));
+  return registration.target.environmentId;
+});
+
 /** @public */
 export const make = Effect.gen(function* () {
   const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
   const presentation = yield* ClientCapabilities.ClientPresentation;
   const httpClient = yield* HttpClient.HttpClient;
   const ssh = yield* ClientCapabilities.SshEnvironmentGateway;
+  const noports = yield* ClientCapabilities.NoportsEnvironmentGateway;
   const credentials = yield* ConnectionCredentialStore.ConnectionCredentialStore;
 
   // Provisioning retains the delegated onboarding operation spans.
@@ -573,6 +765,15 @@ export const make = Effect.gen(function* () {
       },
       Effect.provideService(EnvironmentRegistry.EnvironmentRegistry, registry),
       Effect.provideService(ClientCapabilities.SshEnvironmentGateway, ssh),
+    ),
+    registerNoports: Effect.fnUntraced(
+      function* (input) {
+        return yield* registerNoportsConnection(input);
+      },
+      Effect.provideService(EnvironmentRegistry.EnvironmentRegistry, registry),
+      Effect.provideService(ClientCapabilities.ClientPresentation, presentation),
+      Effect.provideService(ClientCapabilities.NoportsEnvironmentGateway, noports),
+      Effect.provideService(HttpClient.HttpClient, httpClient),
     ),
     updateBearer: Effect.fnUntraced(
       function* (input) {

@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["T3NoportsModule"]
+  },
+  "android": {
+    "modules": ["expo.modules.t3noports.T3NoportsModule"]
+  }
+}

@@ -556,7 +556,7 @@ export function createDeviceStreamClient(
       if (released) return;
       const failure = resolve(msg("Could not receive the device stream. Reconnect to try again."));
       // An <img> cannot read the 409 that a WebRTC-only serve-sim answers with.
-      if (typeof RTCPeerConnection === "undefined") fail(failure);
+      if (typeof RTCPeerConnection === "undefined" || access.disableWebRtc) fail(failure);
       else void switchToWebRtc(failure, false);
     };
     image.addEventListener("load", check);
@@ -1104,6 +1104,16 @@ export function createDeviceStreamClient(
   const startIosWithoutWebCodecs = async () => {
     const session = generation;
     const feedGeneration = videoGeneration;
+    if (access.disableWebRtc) {
+      const webrtcOnly = await probeWebRtc();
+      if (stopped || generation !== session || videoGeneration !== feedGeneration) return;
+      if (webrtcOnly) {
+        return fail(
+          resolve(msg("This device host requires WebRTC media outside the NoPorts tunnel.")),
+        );
+      }
+      return fallBackToMjpeg();
+    }
     if (typeof RTCPeerConnection === "undefined" || target.preferMjpeg || target.panelId)
       return fallBackToMjpeg();
     // serve-sim answers WebRTC offers whatever transport /api reports; a
@@ -1132,6 +1142,11 @@ export function createDeviceStreamClient(
    */
   const switchToWebRtc = async (failure: string, locked: boolean) => {
     const session = generation;
+    if (access.disableWebRtc) {
+      return fail(
+        resolve(msg("This device host requires WebRTC media outside the NoPorts tunnel.")),
+      );
+    }
     if (typeof RTCPeerConnection === "undefined") return fail(failure);
     const settings = (await probeWebRtc()) ?? (locked ? { transport: "webrtc" as const } : null);
     if (stopped || generation !== session) return;
@@ -1365,6 +1380,10 @@ export function createDeviceStreamClient(
     const settings = await probeWebRtc();
     if (stopped || generation !== session) return;
     if (settings) {
+      if (access.disableWebRtc)
+        return fail(
+          resolve(msg("This device host requires WebRTC media outside the NoPorts tunnel.")),
+        );
       if (typeof RTCPeerConnection === "undefined")
         return fail(resolve(msg("This browser cannot receive the device's WebRTC stream.")));
       if (!target.videoOnly) connectAndroid(true);

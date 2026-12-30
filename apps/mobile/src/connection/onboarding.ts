@@ -1,4 +1,4 @@
-import { ConnectionOnboarding } from "@t3tools/client-runtime/connection";
+import { ConnectionOnboarding, noportsTargetKey } from "@t3tools/client-runtime/connection";
 import {
   createAtomCommandScheduler,
   createRuntimeCommand,
@@ -46,6 +46,24 @@ export const reachesEnvironment = createRuntimeCommand(connectionAtomRuntime, {
   execute: (input: { readonly host: string; readonly environmentId: EnvironmentId }) =>
     ConnectionOnboarding.ConnectionOnboarding.pipe(
       Effect.flatMap((onboarding) => onboarding.reaches(input)),
+    ),
+});
+
+export const connectNoports = createRuntimeCommand(connectionAtomRuntime, {
+  label: "mobile:connection:connect-noports",
+  scheduler: onboardingScheduler,
+  concurrency: {
+    mode: "singleFlight",
+    key: (input: ConnectionOnboarding.NoportsConnectionInput) =>
+      JSON.stringify([
+        noportsTargetKey(input.target),
+        input.expectedEnvironmentId ?? null,
+        input.enforceKnownAddress === true,
+      ]),
+  },
+  execute: (input: ConnectionOnboarding.NoportsConnectionInput) =>
+    ConnectionOnboarding.ConnectionOnboarding.pipe(
+      Effect.flatMap((onboarding) => onboarding.registerNoports(input)),
     ),
 });
 

@@ -23,6 +23,7 @@ import {
   type ConnectionRegistration,
   type ConnectionRoute,
   type PlatformConnectionRegistration,
+  NoportsConnectionProfile,
   SshConnectionProfile,
   connectionRegistrationCatalogEntry,
 } from "./catalog.ts";
@@ -64,6 +65,7 @@ import {
 } from "./routes.ts";
 
 const isSshConnectionProfile = Schema.is(SshConnectionProfile);
+const isNoportsConnectionProfile = Schema.is(NoportsConnectionProfile);
 
 function unsupportedState(
   entry: ConnectionCatalogEntry,
@@ -272,6 +274,7 @@ export const make = Effect.gen(function* () {
   const driver = yield* ConnectionDriver.ConnectionDriver;
   const wakeups = yield* ConnectionWakeups.ConnectionWakeups;
   const ssh = yield* ClientCapabilities.SshEnvironmentGateway;
+  const noports = yield* ClientCapabilities.NoportsEnvironmentGateway;
   const persistedTargets = yield* storage.list;
   const disabledEnvironmentIds = new Set(yield* storage.listDisabled);
   const initialPinnedEnvironmentIds = new Set(yield* storage.listPinned);
@@ -280,7 +283,9 @@ export const make = Effect.gen(function* () {
     target: ConnectionTarget,
   ) {
     const profile: Option.Option<ConnectionProfile> =
-      target._tag === "BearerConnectionTarget" || target._tag === "SshConnectionTarget"
+      target._tag === "BearerConnectionTarget" ||
+      target._tag === "SshConnectionTarget" ||
+      target._tag === "NoportsConnectionTarget"
         ? yield* profiles.get(target.connectionId)
         : Option.none();
     return { target, profile } satisfies ConnectionRoute;
@@ -1121,6 +1126,8 @@ export const make = Effect.gen(function* () {
       const profile = Option.getOrNull(route.profile);
       if (profile !== null && isSshConnectionProfile(profile)) {
         yield* disconnectSsh(environmentId, profile);
+      } else if (profile !== null && isNoportsConnectionProfile(profile)) {
+        yield* disconnectNoports(environmentId, profile);
       }
     }
   });
@@ -1133,6 +1140,17 @@ export const make = Effect.gen(function* () {
     ssh.disconnect(profile.target).pipe(
       Effect.tapError((error) =>
         Effect.logWarning("Could not disconnect the managed SSH environment.", {
+          environmentId,
+          error,
+        }),
+      ),
+      Effect.ignore,
+    );
+
+  const disconnectNoports = (environmentId: EnvironmentId, profile: NoportsConnectionProfile) =>
+    noports.disconnect(profile.target).pipe(
+      Effect.tapError((error) =>
+        Effect.logWarning("Could not disconnect the managed NoPorts environment.", {
           environmentId,
           error,
         }),
@@ -1239,6 +1257,8 @@ export const make = Effect.gen(function* () {
         const profile = Option.getOrNull(route.profile);
         if (profile !== null && isSshConnectionProfile(profile)) {
           yield* disconnectSsh(environmentId, profile);
+        } else if (profile !== null && isNoportsConnectionProfile(profile)) {
+          yield* disconnectNoports(environmentId, profile);
         }
       }),
     );
@@ -1448,6 +1468,8 @@ export const make = Effect.gen(function* () {
             const profile = Option.getOrNull(route.profile);
             if (profile !== null && isSshConnectionProfile(profile)) {
               yield* disconnectSsh(environmentId, profile);
+            } else if (profile !== null && isNoportsConnectionProfile(profile)) {
+              yield* disconnectNoports(environmentId, profile);
             }
           }
         }

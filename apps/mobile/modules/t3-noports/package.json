@@ -1,0 +1,17 @@
+{
+  "name": "@t3tools/mobile-noports-native",
+  "version": "0.0.0",
+  "private": true,
+  "expo-module": {
+    "ios": {
+      "modules": [
+        "T3NoportsModule"
+      ]
+    },
+    "android": {
+      "modules": [
+        "expo.modules.t3noports.T3NoportsModule"
+      ]
+    }
+  }
+}

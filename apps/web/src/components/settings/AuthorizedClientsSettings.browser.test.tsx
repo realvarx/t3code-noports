@@ -5,6 +5,7 @@ import {
   managedCapabilityDenial,
   type ManagedPolicySummary,
 } from "@t3tools/contracts/managedPolicy";
+import { createAdvertisedEndpoint } from "@t3tools/shared/advertisedEndpoint";
 import type * as Atom from "effect/reactivity/Atom";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
@@ -124,16 +125,48 @@ describe("PairingLinkListRow", () => {
     expiresAt: "2999-01-01T00:00:00.000Z",
   };
 
-  const row = (options: { endpointUrl: string | null; shareOpen: boolean }) => (
+  const row = (options: {
+    endpointUrl: string | null;
+    shareOpen: boolean;
+    relay?: string;
+    lan?: boolean;
+    credential?: string;
+  }) => (
     <PairingLinkListRow
       environmentId={localId}
       servedByEnvironment={false}
       endpointUrl={options.endpointUrl}
-      endpoints={[]}
+      endpoints={
+        options.lan
+          ? [
+              createAdvertisedEndpoint({
+                id: "desktop-lan:home",
+                label: "LAN",
+                provider: { id: "desktop", label: "Desktop", kind: "core", isAddon: false },
+                httpBaseUrl: "http://192.168.1.5:3773",
+                reachability: "lan",
+                source: "desktop-core",
+              }),
+            ]
+          : []
+      }
+      noportsHost={
+        options.relay
+          ? {
+              daemonAtSign: "@desktop",
+              deviceName: "studio",
+              relayAtSign: options.relay,
+              remotePort: 3773,
+              environmentId: localId,
+              only443: true,
+              strictPostQuantum: true,
+            }
+          : null
+      }
       defaultEndpointKey={null}
       canEnableNetworkAccess={false}
       pairingLink={pairingLink}
-      credential="PAIRCODE"
+      credential={options.credential ?? "PAIRCODE"}
       defaultShareOpen={options.shareOpen}
       revokingPairingLinkId={null}
       onRevoke={() => {}}
@@ -142,6 +175,40 @@ describe("PairingLinkListRow", () => {
   );
   const renderRow = (options: { endpointUrl: string | null; shareOpen: boolean }) =>
     render(row(options));
+
+  it("reveals the selected route without a clipboard and dismisses a replaced credential", async () => {
+    using _clipboard = vi.spyOn(navigator, "clipboard", "get").mockReturnValue(undefined as never);
+    const options = { endpointUrl: null, lan: true, relay: "@rv_eu", shareOpen: false };
+    await using screen = await render(row(options));
+    await screen.getByRole("button", { name: "Share" }).click();
+    await screen.getByRole("radio", { name: /NoPorts/ }).click();
+    await screen.getByRole("button", { name: "Show link" }).click();
+    await expect
+      .element(screen.getByRole("textbox"))
+      .toHaveValue(
+        "t3code://noports?daemon=%40desktop&device=studio&relay=%40rv_eu&port=3773&only443=1&pq=strict&env=local#token=PAIRCODE",
+      );
+    await screen.rerender(row({ ...options, credential: "REPLACEMENT" }));
+    await expect.element(screen.getByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("withdraws a failed-copy QR when NoPorts stops or its relay changes", async () => {
+    using _write = vi
+      .spyOn(navigator.clipboard, "writeText")
+      .mockRejectedValue(new Error("denied"));
+    using _exec = vi.spyOn(document, "execCommand").mockReturnValue(false);
+    const options = { endpointUrl: null, shareOpen: true };
+    await using screen = await render(row({ ...options, relay: "@rv_eu" }));
+    await screen.getByRole("button", { name: "Copy link" }).click();
+    await expect.element(screen.getByRole("textbox")).toBeVisible();
+    await screen.rerender(row({ ...options, relay: "@rv_am" }));
+    await expect.element(screen.getByRole("dialog")).not.toBeInTheDocument();
+    await screen.getByRole("button", { name: "Copy link" }).click();
+    await expect.element(screen.getByRole("textbox")).toBeVisible();
+    await screen.rerender(row(options));
+    await expect.element(screen.getByRole("dialog")).not.toBeInTheDocument();
+    await expect.element(screen.getByRole("img", { name: /Pairing link/ })).not.toBeInTheDocument();
+  });
 
   it("confirms a copied pairing code on the button", async () => {
     using write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);

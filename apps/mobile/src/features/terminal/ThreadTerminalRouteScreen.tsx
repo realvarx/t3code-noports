@@ -972,7 +972,10 @@ function ThreadTerminal(props: {
                 detail={gt`Reading existing terminal sessions.`}
               />
             )
-          ) : !canOperateTerminal && !hasTerminalTarget && sessionsPending ? (
+          ) : !canOperateTerminal &&
+            !hasTerminalTarget &&
+            knownSessions === null &&
+            sessionsPending ? (
             <EmptyState
               title={gt`Loading terminals`}
               detail={gt`Reading existing terminal sessions.`}

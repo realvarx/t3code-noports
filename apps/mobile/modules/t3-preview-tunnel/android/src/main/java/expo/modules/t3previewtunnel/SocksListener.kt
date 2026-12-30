@@ -41,6 +41,14 @@ internal enum class TunnelFailure(val cause: String) {
   }
 }
 
+internal fun activeNoportsLocalPorts(): Set<Int> {
+  val raw = System.getProperty("t3.noports.active_ports") ?: return emptySet()
+  return raw.split(",")
+    .mapNotNull { it.trim().toIntOrNull() }
+    .filter { it in 1..65535 }
+    .toSet()
+}
+
 private val client = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).build()
 
 // The webview names the host as typed, so IP literals can also arrive as domain names.
@@ -131,12 +139,51 @@ internal class SocksListener(private val requestAccess: () -> String?) {
     output: OutputStream,
     handshake: Handshake.Connect
   ) {
+    // If a NoPorts tunnel bound this loopback port after ProxyController was configured,
+    // pass sibling WebView traffic straight to the local NoPorts forward instead of sending
+    // it into remote `/api/preview/tunnel`.
+    if (activeNoportsLocalPorts().contains(handshake.port)) {
+      relayToLocalNoportsPort(socket, input, output, handshake)
+      return
+    }
     val base = requestAccess()
     if (base == null) {
       lastFailure = TunnelFailure.ENVIRONMENT
       output.write(handshake.reply(false))
     } else {
       tunnel(socket, input, output, base, handshake)
+    }
+  }
+
+  private fun relayToLocalNoportsPort(
+    socket: Socket,
+    input: DataInputStream,
+    output: OutputStream,
+    handshake: Handshake.Connect
+  ) {
+    val upstream = runCatching { Socket(InetAddress.getByName("127.0.0.1"), handshake.port) }.getOrNull()
+    if (upstream == null) {
+      output.write(handshake.reply(false))
+      return
+    }
+    upstream.use { remote ->
+      socket.soTimeout = 0
+      output.write(handshake.reply(true))
+      output.flush()
+      val pumpDown = Thread({
+        runCatching {
+          remote.getInputStream().copyTo(output)
+          output.flush()
+        }
+        runCatching { socket.shutdownOutput() }
+      }, "t3-preview-noports-down").apply { isDaemon = true; start() }
+      runCatching {
+        val upOut = remote.getOutputStream()
+        input.copyTo(upOut)
+        upOut.flush()
+      }
+      runCatching { remote.shutdownOutput() }
+      runCatching { pumpDown.join() }
     }
   }
 

@@ -26,6 +26,7 @@ import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopLifecycle from "../app/DesktopLifecycle.ts";
 import * as DesktopObservability from "../app/DesktopObservability.ts";
 import * as DesktopShutdown from "../app/DesktopShutdown.ts";
+import * as DesktopNoportsHost from "../noports/DesktopNoportsHost.ts";
 import * as DesktopState from "../app/DesktopState.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopTelemetryPublisher from "../telemetry/DesktopTelemetryPublisher.ts";
@@ -172,6 +173,9 @@ function layerPool(
   return DesktopBackendPool.layer.pipe(
     Layer.provideMerge(
       Layer.mergeAll(
+        Layer.mock(DesktopNoportsHost.DesktopNoportsHost, {
+          setBackend: () => Effect.void,
+        }),
         DesktopEnvironment.layer({
           dirname: "/repo/apps/desktop/src",
           homeDirectory,

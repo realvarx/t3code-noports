@@ -1,0 +1,8 @@
+flutter_engine/.dart_tool/
+flutter_engine/.android/
+flutter_engine/.ios/
+flutter_engine/build/
+flutter_engine/.flutter-plugins-dependencies
+flutter_engine/*.iml
+Vendor/
+ios/Vendor/

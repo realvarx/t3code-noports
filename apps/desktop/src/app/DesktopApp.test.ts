@@ -73,6 +73,8 @@ import * as DesktopLocalEnvironmentAuth from "../backend/DesktopLocalEnvironment
 import * as DesktopManagedPolicy from "./DesktopManagedPolicy.ts";
 import * as DesktopClockFormat from "./DesktopClockFormat.ts";
 import * as DesktopPrimaryPaste from "./DesktopPrimaryPaste.ts";
+import * as DesktopNoportsEnvironment from "../noports/DesktopNoportsEnvironment.ts";
+import * as DesktopNoportsHost from "../noports/DesktopNoportsHost.ts";
 import * as DesktopSshEnvironment from "../ssh/DesktopSshEnvironment.ts";
 import * as DesktopSshPasswordPrompts from "../ssh/DesktopSshPasswordPrompts.ts";
 import * as DesktopTelemetryPublisher from "../telemetry/DesktopTelemetryPublisher.ts";
@@ -254,6 +256,10 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           Layer.succeed(DesktopPrimaryPaste.DesktopPrimaryPaste, { enabled: true }),
           Layer.succeed(DesktopClockFormat.DesktopClockFormat, { hourCycle: undefined }),
           Layer.mock(DesktopSshEnvironment.DesktopSshEnvironment, {}),
+          Layer.mock(DesktopNoportsEnvironment.DesktopNoportsEnvironment, {}),
+          Layer.mock(DesktopNoportsHost.DesktopNoportsHost, {
+            stop: stub.record("stopNoports"),
+          }),
           Layer.mock(DesktopSshPasswordPrompts.DesktopSshPasswordPrompts, {}),
           Layer.mock(DesktopTelemetryPublisher.DesktopTelemetryPublisher, {}),
           Layer.mock(DesktopThreadNotifications.DesktopThreadNotifications, {}),
@@ -350,6 +356,7 @@ it.effect.each([false])(
       const shutdown = yield* DesktopShutdown.DesktopShutdown;
       yield* shutdown.request;
       yield* Deferred.await(firstStopStarted);
+      assert.include(events, "stopNoports");
       yield* Deferred.await(secondStopStarted);
       assert.isFalse(yield* Deferred.isDone(historyStarted));
       // A backend still running would publish the Serve route again.

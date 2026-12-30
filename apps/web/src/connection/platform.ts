@@ -539,12 +539,87 @@ const layerCapabilities = Layer.effectContext(
       }),
     });
 
+    let nextDesktopNoportsRequestSeq = 0;
+    const noports: ClientCapabilities.NoportsEnvironmentGatewayService = {
+      prepare: Effect.fn("web.connectionPlatform.noports.prepare")(function* (input) {
+        const m = yield* Effect.promise(() => getMessages());
+        const bridge = window.desktopBridge;
+        if (bridge?.ensureNoportsEnvironment === undefined) {
+          return yield* new ConnectionBlockedError({
+            reason: "configuration",
+            detail: m(
+              msg(
+                "NoPorts requires raw TCP sockets and is available in the T3 Code desktop and mobile apps.",
+              ),
+            ),
+          });
+        }
+        const requestId = `desktop-noports-${++nextDesktopNoportsRequestSeq}`;
+        const bootstrap = yield* Effect.tryPromise({
+          try: async (signal) => {
+            const onAbort = () => {
+              void bridge
+                .disconnectNoportsEnvironment?.(input.target, { expectedRequestId: requestId })
+                .catch(() => {});
+            };
+            signal.addEventListener("abort", onAbort, { once: true });
+            try {
+              const ensured = await bridge.ensureNoportsEnvironment!({
+                target: input.target,
+                requestId,
+                ...(input.expectedEnvironmentId === undefined
+                  ? {}
+                  : { expectedEnvironmentId: input.expectedEnvironmentId }),
+              });
+              if (signal.aborted) {
+                await bridge
+                  .disconnectNoportsEnvironment?.(input.target, { expectedRequestId: requestId })
+                  .catch(() => {});
+                throw new Error("NoPorts tunnel preparation was cancelled.");
+              }
+              return ensured;
+            } finally {
+              signal.removeEventListener("abort", onAbort);
+            }
+          },
+          catch: (cause) => {
+            const raw = cause instanceof Error ? cause.message : String(cause);
+            const isPermanent =
+              raw.includes("environment_mismatch") || raw.includes("NoportsValidationError");
+            const detail = m(msg`Could not open the NoPorts tunnel: ${{ cause: raw }}`);
+            return isPermanent
+              ? new ConnectionBlockedError({ reason: "configuration", detail })
+              : new ConnectionTransientError({ reason: "remote-unavailable", detail });
+          },
+        });
+        return { bootstrap };
+      }),
+      disconnect: Effect.fn("web.connectionPlatform.noports.disconnect")(function* (target) {
+        const m = yield* Effect.promise(() => getMessages());
+        const bridge = window.desktopBridge;
+        if (bridge?.disconnectNoportsEnvironment === undefined) {
+          return;
+        }
+        yield* Effect.tryPromise({
+          try: () => bridge.disconnectNoportsEnvironment!(target),
+          catch: (cause) =>
+            new ConnectionTransientError({
+              reason: "remote-unavailable",
+              detail: m(
+                msg`Could not disconnect the NoPorts environment: ${{ cause: String(cause) }}`,
+              ),
+            }),
+        });
+      }),
+    };
+
     return Context.make(ClientCapabilities.CloudSession, cloudSession).pipe(
       Context.add(ClientCapabilities.AnalyticsDevice, analyticsDevice),
       Context.add(ClientCapabilities.PrimaryEnvironmentAuth, primaryAuth),
       Context.add(ClientCapabilities.RelayDeviceIdentity, identity),
       Context.add(ClientCapabilities.ClientPresentation, presentation),
       Context.add(ClientCapabilities.SshEnvironmentGateway, ssh),
+      Context.add(ClientCapabilities.NoportsEnvironmentGateway, noports),
     );
   }),
 );

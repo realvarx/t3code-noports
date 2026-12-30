@@ -9,6 +9,11 @@ import {
 } from "@t3tools/shared/observability";
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
 import { parsePersistedServerObservabilitySettings } from "@t3tools/shared/serverSettings";
+import {
+  DEFAULT_NOPORTS_DEVICE_NAME,
+  normalizeAtSign,
+  type NoportsDaemonConfig,
+} from "@t3tools/contracts/noports";
 import { DesktopBackendBootstrap } from "@t3tools/contracts/desktopBootstrap";
 import * as Config from "effect/Config";
 import * as DateTime from "effect/DateTime";
@@ -142,6 +147,33 @@ const EnvServerConfig = Config.all({
     Config.map(Option.getOrUndefined),
   ),
   lan: Config.Boolean("T3CODE_LAN").pipe(Config.option, Config.map(Option.getOrUndefined)),
+  noportsAtSign: Config.String("T3CODE_NOPORTS_ATSIGN").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
+  noportsDevice: Config.String("T3CODE_NOPORTS_DEVICE").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
+  noportsManagers: Config.String("T3CODE_NOPORTS_MANAGERS").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
+  noportsKeyFile: Config.String("T3CODE_NOPORTS_KEY_FILE").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
+  noportsRootDomain: Config.String("T3CODE_NOPORTS_ROOT_DOMAIN").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
+  noportsStrictPq: Config.Boolean("T3CODE_NOPORTS_STRICT_PQ").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
+  noportsRequireEnrollmentSignature: Config.Boolean(
+    "T3CODE_NOPORTS_REQUIRE_ENROLLMENT_SIGNATURE",
+  ).pipe(Config.option, Config.map(Option.getOrUndefined)),
 });
 
 const DevAuthTokenConfig = Config.Redacted("T3CODE_DEV_AUTH_TOKEN").pipe(
@@ -178,6 +210,13 @@ export interface CliServerFlags {
   readonly tailscaleServeEnabled: Option.Option<boolean>;
   readonly tailscaleServePort: Option.Option<number>;
   readonly lan: Option.Option<boolean>;
+  readonly noportsAtSign?: Option.Option<string>;
+  readonly noportsDevice?: Option.Option<string>;
+  readonly noportsManagers?: Option.Option<string>;
+  readonly noportsKeyFile?: Option.Option<string>;
+  readonly noportsRootDomain?: Option.Option<string>;
+  readonly noportsStrictPq?: Option.Option<boolean>;
+  readonly noportsRequireEnrollmentSignature?: Option.Option<boolean>;
 }
 
 export interface CliAuthLocationFlags {
@@ -252,6 +291,13 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     tailscaleServeEnabled: flags.tailscaleServeEnabled ?? Option.none(),
     tailscaleServePort: flags.tailscaleServePort ?? Option.none(),
     lan: flags.lan ?? Option.none(),
+    noportsAtSign: flags.noportsAtSign ?? Option.none(),
+    noportsDevice: flags.noportsDevice ?? Option.none(),
+    noportsManagers: flags.noportsManagers ?? Option.none(),
+    noportsKeyFile: flags.noportsKeyFile ?? Option.none(),
+    noportsRootDomain: flags.noportsRootDomain ?? Option.none(),
+    noportsStrictPq: flags.noportsStrictPq ?? Option.none(),
+    noportsRequireEnrollmentSignature: flags.noportsRequireEnrollmentSignature ?? Option.none(),
   } satisfies CliServerFlags;
   const bootstrapFd = Option.getOrUndefined(normalizedFlags.bootstrapFd) ?? env.bootstrapFd;
   const bootstrapEnvelope =
@@ -391,6 +437,68 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     ),
     () => 443,
   );
+  const resolvedNoportsAtSign = Option.getOrUndefined(
+    resolveOptionPrecedence(
+      normalizedFlags.noportsAtSign,
+      Option.fromUndefinedOr(env.noportsAtSign),
+    ),
+  )?.trim();
+  const resolvedNoportsManagers = (
+    Option.getOrUndefined(
+      resolveOptionPrecedence(
+        normalizedFlags.noportsManagers,
+        Option.fromUndefinedOr(env.noportsManagers),
+      ),
+    ) ?? ""
+  )
+    .split(",")
+    .map((entry) => normalizeAtSign(entry))
+    .filter((entry) => entry.length > 1);
+  const resolvedNoportsDevice =
+    Option.getOrUndefined(
+      resolveOptionPrecedence(
+        normalizedFlags.noportsDevice,
+        Option.fromUndefinedOr(env.noportsDevice),
+      ),
+    )?.trim() || DEFAULT_NOPORTS_DEVICE_NAME;
+  const resolvedNoportsKeyFile = Option.getOrUndefined(
+    resolveOptionPrecedence(
+      normalizedFlags.noportsKeyFile,
+      Option.fromUndefinedOr(env.noportsKeyFile),
+    ),
+  )?.trim();
+  const resolvedNoportsRootDomain = Option.getOrUndefined(
+    resolveOptionPrecedence(
+      normalizedFlags.noportsRootDomain,
+      Option.fromUndefinedOr(env.noportsRootDomain),
+    ),
+  )?.trim();
+  const resolvedNoportsStrictPq = Option.getOrElse(
+    resolveOptionPrecedence(
+      normalizedFlags.noportsStrictPq,
+      Option.fromUndefinedOr(env.noportsStrictPq),
+    ),
+    () => false,
+  );
+  const resolvedNoportsRequireEnrollmentSig = Option.getOrElse(
+    resolveOptionPrecedence(
+      normalizedFlags.noportsRequireEnrollmentSignature,
+      Option.fromUndefinedOr(env.noportsRequireEnrollmentSignature),
+    ),
+    () => false,
+  );
+  const noports: Omit<NoportsDaemonConfig, "localPort"> | undefined =
+    resolvedNoportsAtSign && resolvedNoportsAtSign.length > 0
+      ? {
+          daemonAtSign: normalizeAtSign(resolvedNoportsAtSign),
+          deviceName: resolvedNoportsDevice,
+          managers: resolvedNoportsManagers,
+          ...(resolvedNoportsKeyFile ? { keyFilePath: resolvedNoportsKeyFile } : {}),
+          ...(resolvedNoportsRootDomain ? { rootDomain: resolvedNoportsRootDomain } : {}),
+          ...(resolvedNoportsStrictPq ? { strictPostQuantum: true } : {}),
+          ...(resolvedNoportsRequireEnrollmentSig ? { requireEnrollmentSignature: true } : {}),
+        }
+      : undefined;
   const staticDir = devUrl ? undefined : yield* ServerConfig.resolveStaticDir();
   const explicitHost = resolveOptionPrecedence(
     normalizedFlags.host,
@@ -525,6 +633,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     logWebSocketEvents,
     tailscaleServeEnabled,
     tailscaleServePort,
+    ...(noports !== undefined ? { noports } : {}),
   };
 
   return config;

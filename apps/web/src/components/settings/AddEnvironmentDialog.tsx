@@ -1,10 +1,26 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
-import { ChevronsLeftRightEllipsisIcon, PlusIcon, TerminalIcon } from "lucide-react";
+import { ChevronsLeftRightEllipsisIcon, PlusIcon, ShieldIcon, TerminalIcon } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { DesktopDiscoveredSshHost, DesktopSshEnvironmentTarget } from "@t3tools/contracts/ipc";
+import {
+  DEFAULT_NOPORTS_DEVICE_NAME,
+  DEFAULT_NOPORTS_RELAY,
+  DEFAULT_NOPORTS_REMOTE_PORT,
+  DEFAULT_NOPORTS_ROOT_DOMAIN,
+  isValidAtSign,
+  isValidNoportsDeviceName,
+  isValidNoportsRelaySpec,
+  isValidNoportsRootDomain,
+  normalizeAtSign,
+  normalizeNoportsRelaySpec,
+  tryParseNoportsPairingUrl,
+  type NoportsIdentitySummary,
+  type ParsedNoportsPairingUrl,
+} from "@t3tools/contracts/noports";
 import {
   RelayConnectionRegistration,
   RelayConnectionTarget,
@@ -41,7 +57,9 @@ import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
 import { AnimatedHeight } from "../AnimatedHeight";
 import { environmentCatalog } from "~/connection/catalog";
+import { useBroadcastModeEnabled } from "~/hooks/useBroadcastMode";
 import {
+  connectNoportsEnvironment as connectNoportsEnvironmentAtom,
   connectPairing as connectPairingAtom,
   connectSshEnvironment as connectSshEnvironmentAtom,
 } from "~/connection/onboarding";
@@ -61,11 +79,13 @@ import {
   parseManualDesktopSshTarget,
   parsePairingUrlFields,
   parseRemotePairingFields,
+  formatDesktopNoportsConnectionError,
   formatDesktopSshConnectionError,
 } from "./ConnectionsSettings.logic";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 const SSH_PROTOCOL_NAME = "SSH";
+const NOPORTS_PROTOCOL_NAME = "NoPorts";
 const EMPTY_DISCOVERED_SSH_HOSTS: ReadonlyArray<DesktopDiscoveredSshHost> = [];
 // known_hosts can list one host on several ports. Its own bracketed form keeps an IPv6
 // host's port separate from the address; no portless known_hosts entry has that form.
@@ -92,12 +112,17 @@ export function AddEnvironmentDialog({
 }) {
   const m = useMessages();
   const gt = useGT();
+  const broadcasting = useBroadcastModeEnabled();
   const desktopBridge = window.desktopBridge;
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const connectPairing = useAtomCommand(connectPairingAtom, { reportFailure: false });
   const connectSshEnvironment = useAtomCommand(connectSshEnvironmentAtom, {
     reportFailure: false,
   });
+  const connectNoportsEnvironment = useAtomCommand(connectNoportsEnvironmentAtom, {
+    reportFailure: false,
+  });
+  const noportsBridgeAvailable = desktopBridge?.ensureNoportsEnvironment !== undefined;
   const registerEnvironment = useAtomCommand(environmentCatalog.register, {
     reportFailure: false,
   });
@@ -119,12 +144,27 @@ export function AddEnvironmentDialog({
     }
     return keys;
   })();
-  const [savedBackendMode, setSavedBackendMode] = useState<"remote" | "ssh">("remote");
+  const [savedBackendMode, setSavedBackendMode] = useState<"remote" | "ssh" | "noports">("remote");
   const [savedBackendHost, setSavedBackendHost] = useState(prefill?.host ?? "");
   const [savedBackendPairingCode, setSavedBackendPairingCode] = useState("");
   const [savedBackendSshHost, setSavedBackendSshHost] = useState("");
   const [savedBackendSshUsername, setSavedBackendSshUsername] = useState("");
   const [savedBackendSshPort, setSavedBackendSshPort] = useState("");
+  const [noportsIdentities, setNoportsIdentities] = useState<ReadonlyArray<NoportsIdentitySummary>>(
+    [],
+  );
+  const [noportsClientAtSign, setNoportsClientAtSign] = useState("");
+  const [noportsDaemonAtSign, setNoportsDaemonAtSign] = useState("");
+  const [noportsDeviceName, setNoportsDeviceName] = useState(DEFAULT_NOPORTS_DEVICE_NAME);
+  const [noportsRelayAtSign, setNoportsRelayAtSign] = useState(DEFAULT_NOPORTS_RELAY);
+  const [noportsRemotePort, setNoportsRemotePort] = useState(String(DEFAULT_NOPORTS_REMOTE_PORT));
+  const [noportsRootDomain, setNoportsRootDomain] = useState(DEFAULT_NOPORTS_ROOT_DOMAIN);
+  const [noportsPairingCode, setNoportsPairingCode] = useState("");
+  const [noportsLinkEnvironmentId, setNoportsLinkEnvironmentId] = useState<
+    EnvironmentId | undefined
+  >(undefined);
+  const [noportsOnly443, setNoportsOnly443] = useState(false);
+  const [noportsStrictPq, setNoportsStrictPq] = useState(false);
   const [sshHostSuggestionsOpen, setSshHostSuggestionsOpen] = useState(false);
   const highlightedSshHostRef = useRef<DesktopDiscoveredSshHost | undefined>(undefined);
   const [isAddingSavedBackend, setIsAddingSavedBackend] = useState(false);
@@ -141,6 +181,26 @@ export function AddEnvironmentDialog({
   useEffect(() => {
     if (isSshDiscoveryActive) refreshDesktopSshHosts();
   }, [isSshDiscoveryActive, refreshDesktopSshHosts]);
+  const isNoportsActive =
+    desktopBridge?.listNoportsIdentities !== undefined && open && savedBackendMode === "noports";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads local ~/.atsign/keys identities from desktop bridge when the NoPorts tab opens
+  useEffect(() => {
+    if (!isNoportsActive || !desktopBridge?.listNoportsIdentities) return;
+    let cancelled = false;
+    void desktopBridge
+      .listNoportsIdentities()
+      .then((list) => {
+        if (cancelled) return;
+        setNoportsIdentities(list);
+        if (list.length === 1) {
+          setNoportsClientAtSign((prev) => prev.trim() || list[0]!.atSign);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [desktopBridge, isNoportsActive]);
   const discoveredSshHosts = desktopSshHosts.data ?? EMPTY_DISCOVERED_SSH_HOSTS;
   const unsavedDiscoveredSshHosts = discoveredSshHosts.filter((target) => {
     const address = formatDesktopSshTarget(target);
@@ -167,6 +227,15 @@ export function AddEnvironmentDialog({
       setSavedBackendSshHost("");
       setSavedBackendSshUsername("");
       setSavedBackendSshPort("");
+      setNoportsDaemonAtSign("");
+      setNoportsDeviceName(DEFAULT_NOPORTS_DEVICE_NAME);
+      setNoportsRelayAtSign(DEFAULT_NOPORTS_RELAY);
+      setNoportsRemotePort(String(DEFAULT_NOPORTS_REMOTE_PORT));
+      setNoportsRootDomain(DEFAULT_NOPORTS_ROOT_DOMAIN);
+      setNoportsPairingCode("");
+      setNoportsLinkEnvironmentId(undefined);
+      setNoportsOnly443(false);
+      setNoportsStrictPq(false);
     }
     onOpenChange(nextOpen);
   };
@@ -204,6 +273,101 @@ export function AddEnvironmentDialog({
   };
 
   const handleAddSavedBackend = async () => {
+    if (savedBackendMode === "noports") {
+      const client = normalizeAtSign(noportsClientAtSign);
+      const daemon = normalizeAtSign(noportsDaemonAtSign);
+      const device = noportsDeviceName.trim();
+      const relay = normalizeNoportsRelaySpec(noportsRelayAtSign);
+      const port = Number(noportsRemotePort.trim());
+      const root = noportsRootDomain.trim().toLowerCase() || DEFAULT_NOPORTS_ROOT_DOMAIN;
+      const code = noportsPairingCode.trim();
+      if (!isValidAtSign(client)) {
+        onErrorChange(gt`Enter a valid client atSign (e.g. @alice).`);
+        return;
+      }
+      if (!isValidAtSign(daemon)) {
+        onErrorChange(gt`Enter a valid daemon atSign (e.g. @bob).`);
+        return;
+      }
+      if (!isValidNoportsDeviceName(device)) {
+        onErrorChange(gt`Enter a valid NoPorts device name.`);
+        return;
+      }
+      if (!isValidNoportsRelaySpec(relay)) {
+        onErrorChange(gt`Enter a valid relay atSign (e.g. @rv_eu) or 'auto'.`);
+        return;
+      }
+      if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+        onErrorChange(gt`Enter a valid remote port between 1 and 65535.`);
+        return;
+      }
+      if (!isValidNoportsRootDomain(root)) {
+        onErrorChange(gt`Enter a valid root domain such as root.atsign.org.`);
+        return;
+      }
+      if (code.length === 0) {
+        onErrorChange(gt`A pairing code is required to connect over NoPorts.`);
+        return;
+      }
+      const session = savedBackendSessionRef.current;
+      const trustedExpected = routeTarget ?? prefill;
+      if (
+        trustedExpected !== null &&
+        noportsLinkEnvironmentId !== undefined &&
+        noportsLinkEnvironmentId !== trustedExpected.environmentId
+      ) {
+        onErrorChange(gt`This NoPorts pairing link belongs to a different environment.`);
+        return;
+      }
+      setIsAddingSavedBackend(true);
+      onErrorChange(null);
+      const expectedEnvironmentId = trustedExpected?.environmentId ?? noportsLinkEnvironmentId;
+      const result = await connectNoportsEnvironment({
+        target: {
+          clientAtSign: client,
+          daemonAtSign: daemon,
+          deviceName: device,
+          relayAtSign: relay,
+          remotePort: port,
+          ...(root !== DEFAULT_NOPORTS_ROOT_DOMAIN ? { rootDomain: root } : {}),
+          ...(noportsOnly443 ? { only443: true } : {}),
+          ...(noportsStrictPq ? { strictPostQuantum: true } : {}),
+        },
+        pairingCode: code,
+        ...(expectedEnvironmentId ? { expectedEnvironmentId } : {}),
+        ...(trustedExpected === null && noportsLinkEnvironmentId !== undefined
+          ? { enforceKnownAddress: true }
+          : {}),
+      });
+      if (result._tag === "Failure") {
+        if (session === savedBackendSessionRef.current && !isAtomCommandInterrupted(result)) {
+          onErrorChange(formatDesktopNoportsConnectionError(squashAtomCommandFailure(result), m));
+        }
+        setIsAddingSavedBackend(false);
+        return;
+      }
+      if (session !== savedBackendSessionRef.current) {
+        setIsAddingSavedBackend(false);
+        return;
+      }
+      handleOpenChange(false);
+      toastManager.add({
+        type: "success",
+        title: routeTarget ? gt`Route added` : gt`Environment connected`,
+        description: broadcasting ? undefined : (
+          <span data-broadcast-private>
+            {routeTarget
+              ? gt`${{ environment: routeTarget.label }} can now be reached over NoPorts (${{ daemon }}/${{ device }}).`
+              : noportsStrictPq
+                ? gt`${{ daemon }}/${{ device }} is ready over a strict post-quantum NoPorts tunnel.`
+                : gt`${{ daemon }}/${{ device }} is ready over an encrypted NoPorts tunnel.`}
+          </span>
+        ),
+      });
+      setIsAddingSavedBackend(false);
+      return;
+    }
+
     if (savedBackendMode === "ssh") {
       let target: DesktopSshEnvironmentTarget;
       try {
@@ -373,8 +537,38 @@ export function AddEnvironmentDialog({
     }
   };
 
+  const applyNoportsPairing = (parsed: ParsedNoportsPairingUrl): boolean => {
+    const trustedExpected = routeTarget ?? prefill;
+    if (
+      trustedExpected !== null &&
+      parsed.environmentId !== undefined &&
+      parsed.environmentId !== trustedExpected.environmentId
+    ) {
+      onErrorChange(gt`This NoPorts pairing link belongs to a different environment.`);
+      return false;
+    }
+    setNoportsDaemonAtSign(parsed.daemonAtSign);
+    setNoportsDeviceName(parsed.deviceName);
+    setNoportsRelayAtSign(parsed.relayAtSign);
+    setNoportsRemotePort(String(parsed.remotePort));
+    setNoportsRootDomain(parsed.rootDomain);
+    setNoportsOnly443(parsed.only443);
+    setNoportsStrictPq(parsed.strictPostQuantum);
+    setNoportsLinkEnvironmentId(parsed.environmentId);
+    setNoportsPairingCode(parsed.pairingCode);
+    return true;
+  };
+
   // A pasted pairing URL fills both fields, whichever one it lands in.
   const fillFromPairingUrl = (value: string): boolean => {
+    const parsedNoports = noportsBridgeAvailable ? tryParseNoportsPairingUrl(value) : null;
+    if (parsedNoports) {
+      if (applyNoportsPairing(parsedNoports)) {
+        onErrorChange(null);
+        setSavedBackendMode("noports");
+      }
+      return true;
+    }
     const parsedPairingUrl = parsePairingUrlFields(value);
     if (!parsedPairingUrl) return false;
     setSavedBackendHost(parsedPairingUrl.host);
@@ -388,7 +582,7 @@ export function AddEnvironmentDialog({
     if (!fillFromPairingUrl(value)) setSavedBackendPairingCode(value);
   };
   const renderConnectionModeCard = (input: {
-    readonly mode: "remote" | "ssh";
+    readonly mode: "remote" | "ssh" | "noports";
     readonly title: string;
     readonly description: string;
     readonly icon?: ReactNode;
@@ -668,6 +862,214 @@ export function AddEnvironmentDialog({
     </div>
   );
 
+  const clearNoportsLinkDraft = () => {
+    setNoportsLinkEnvironmentId(undefined);
+    setNoportsPairingCode("");
+  };
+
+  const renderNoportsFields = () => (
+    <div className="space-y-4">
+      <div className="space-y-3">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="block">
+            <span className="mb-1.5 block text-xs font-medium text-foreground">
+              <T>Client atSign</T>
+            </span>
+            <Input
+              data-broadcast-field
+              dir="ltr"
+              value={noportsClientAtSign}
+              onChange={(event) => setNoportsClientAtSign(event.target.value)}
+              placeholder="@alice"
+              disabled={isAddingSavedBackend}
+              spellCheck={false}
+            />
+          </label>
+          <label className="block">
+            <span className="mb-1.5 block text-xs font-medium text-foreground">
+              <T>Daemon atSign (or paste pairing link)</T>
+            </span>
+            <Input
+              data-broadcast-field
+              dir="ltr"
+              value={noportsDaemonAtSign}
+              onChange={(event) => {
+                const parsed = tryParseNoportsPairingUrl(event.target.value);
+                if (parsed) {
+                  if (applyNoportsPairing(parsed)) {
+                    onErrorChange(null);
+                  }
+                } else {
+                  setNoportsDaemonAtSign(event.target.value);
+                  clearNoportsLinkDraft();
+                }
+              }}
+              placeholder="@bob"
+              disabled={isAddingSavedBackend}
+              spellCheck={false}
+            />
+          </label>
+        </div>
+        {!broadcasting && noportsIdentities.length > 0 ? (
+          <div data-broadcast-private className="flex flex-wrap items-center gap-1.5">
+            <span className="text-2xs text-muted-foreground">
+              <T>Local keys:</T>
+            </span>
+            {noportsIdentities.map((identity) => (
+              <Button
+                key={identity.atSign}
+                type="button"
+                size="xs"
+                aria-pressed={noportsClientAtSign === identity.atSign}
+                variant={noportsClientAtSign === identity.atSign ? "default" : "outline"}
+                disabled={isAddingSavedBackend}
+                onClick={() => setNoportsClientAtSign(identity.atSign)}
+              >
+                <bdi dir="ltr" className="max-w-60 truncate">
+                  {identity.atSign}
+                </bdi>
+                {identity.hasPostQuantumKeys ? gt` · PQ` : ""}
+              </Button>
+            ))}
+          </div>
+        ) : null}
+        <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_6.5rem]">
+          <label className="block">
+            <span className="mb-1.5 block text-xs font-medium text-foreground">
+              <T>Device name</T>
+            </span>
+            <Input
+              data-broadcast-field
+              dir="ltr"
+              value={noportsDeviceName}
+              onChange={(event) => {
+                setNoportsDeviceName(event.target.value);
+                clearNoportsLinkDraft();
+              }}
+              placeholder="t3code"
+              disabled={isAddingSavedBackend}
+              spellCheck={false}
+            />
+          </label>
+          <label className="block">
+            <span className="mb-1.5 block text-xs font-medium text-foreground">
+              <T>Relay atSign</T>
+            </span>
+            <Input
+              data-broadcast-field
+              dir="ltr"
+              value={noportsRelayAtSign}
+              onChange={(event) => {
+                setNoportsRelayAtSign(event.target.value);
+                clearNoportsLinkDraft();
+              }}
+              placeholder="@rv_eu"
+              disabled={isAddingSavedBackend}
+              spellCheck={false}
+            />
+          </label>
+          <label className="block">
+            <span className="mb-1.5 block text-xs font-medium text-foreground">
+              <T>Port</T>
+            </span>
+            <Input
+              data-broadcast-field
+              dir="ltr"
+              value={noportsRemotePort}
+              onChange={(event) => {
+                setNoportsRemotePort(event.target.value);
+                clearNoportsLinkDraft();
+              }}
+              placeholder="3773"
+              inputMode="numeric"
+              disabled={isAddingSavedBackend}
+              spellCheck={false}
+            />
+          </label>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+          <label className="block">
+            <span className="mb-1.5 block text-xs font-medium text-foreground">
+              <T>Root domain</T>
+            </span>
+            <Input
+              data-broadcast-field
+              dir="ltr"
+              value={noportsRootDomain}
+              onChange={(event) => {
+                setNoportsRootDomain(event.target.value);
+                clearNoportsLinkDraft();
+              }}
+              placeholder="root.atsign.org"
+              disabled={isAddingSavedBackend}
+              spellCheck={false}
+            />
+          </label>
+          <label className="block">
+            <span className="mb-1.5 block text-xs font-medium text-foreground">
+              <T>Pairing code</T>
+            </span>
+            <Input
+              data-broadcast-field
+              dir="ltr"
+              value={noportsPairingCode}
+              onChange={(event) => setNoportsPairingCode(event.target.value)}
+              placeholder={gt`Paste a code`}
+              disabled={isAddingSavedBackend}
+              spellCheck={false}
+            />
+          </label>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            size="xs"
+            aria-pressed={noportsOnly443}
+            variant={noportsOnly443 ? "secondary" : "outline"}
+            disabled={isAddingSavedBackend}
+            onClick={() => setNoportsOnly443((v) => !v)}
+          >
+            {noportsOnly443 ? gt`Port 443 ESCR: On` : gt`Port 443 ESCR: Off`}
+          </Button>
+          <Button
+            type="button"
+            size="xs"
+            aria-pressed={noportsStrictPq}
+            variant={noportsStrictPq ? "secondary" : "outline"}
+            disabled={isAddingSavedBackend}
+            onClick={() => setNoportsStrictPq((v) => !v)}
+          >
+            {noportsStrictPq ? gt`Strict PQ: On` : gt`Strict PQ: Off`}
+          </Button>
+        </div>
+        {error ? (
+          <Alert variant="error">
+            <AlertDescription>
+              {broadcasting ? (
+                gt`Failed to connect via NoPorts.`
+              ) : (
+                <span data-broadcast-private>{error}</span>
+              )}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+        <Button
+          variant="outline"
+          className="w-full"
+          disabled={isAddingSavedBackend}
+          onClick={() => void handleAddSavedBackend()}
+        >
+          <PlusIcon className="size-3.5" />
+          {isAddingSavedBackend
+            ? gt`Negotiating NoPorts tunnel…`
+            : routeTarget
+              ? gt`Add NoPorts route`
+              : gt`Connect via NoPorts`}
+        </Button>
+      </div>
+    </div>
+  );
+
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <SharedTooltipTrigger
@@ -708,7 +1110,12 @@ export function AddEnvironmentDialog({
         </DialogHeader>
         <DialogPanel>
           <div className="space-y-4">
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div
+              className={cn(
+                "grid gap-3",
+                noportsBridgeAvailable ? "sm:grid-cols-3" : "sm:grid-cols-2",
+              )}
+            >
               {renderConnectionModeCard({
                 mode: "remote",
                 title: gt`Remote link`,
@@ -723,9 +1130,21 @@ export function AddEnvironmentDialog({
                     icon: <TerminalIcon aria-hidden className="size-4" />,
                   })
                 : null}
+              {noportsBridgeAvailable
+                ? renderConnectionModeCard({
+                    mode: "noports",
+                    title: NOPORTS_PROTOCOL_NAME,
+                    description: gt`Connect over an Atsign post-quantum E2EE tunnel with no open ports.`,
+                    icon: <ShieldIcon aria-hidden className="size-4" />,
+                  })
+                : null}
             </div>
             <AnimatedHeight>
-              {savedBackendMode === "ssh" ? renderSshFields() : renderRemoteModeBody()}
+              {savedBackendMode === "ssh"
+                ? renderSshFields()
+                : savedBackendMode === "noports"
+                  ? renderNoportsFields()
+                  : renderRemoteModeBody()}
             </AnimatedHeight>
           </div>
         </DialogPanel>

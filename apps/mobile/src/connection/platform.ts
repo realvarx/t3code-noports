@@ -26,6 +26,7 @@ import { mobileApplicationActiveWakeup } from "./app-state-wakeups";
 import { appState } from "./background-activity";
 import * as EnvironmentOwnedDataCleanup from "./environment-owned-data-cleanup";
 import { createMobileNetworkState } from "./network-state";
+import { mobileNoportsGateway } from "./noports-gateway";
 import * as ConnectionStorage from "./storage";
 
 const mobileNetworkState = createMobileNetworkState({
@@ -173,6 +174,7 @@ const layerCapabilities = Layer.effectContext(
           ),
         }),
       ),
+      Context.add(ClientCapabilities.NoportsEnvironmentGateway, mobileNoportsGateway),
     );
   }),
 );

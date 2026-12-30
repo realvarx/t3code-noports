@@ -3,6 +3,7 @@ import {
   connectionRouteId,
   connectionRouteLabelText,
   connectionRoutes,
+  formatNoportsTargetSummary,
 } from "@t3tools/client-runtime/connection";
 import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import type { DesktopSshEnvironmentTarget } from "@t3tools/contracts/ipc";
@@ -54,6 +55,14 @@ export function environmentTransportLabel(
     entry.profile.value._tag === "SshConnectionProfile"
   ) {
     return `SSH ${formatDesktopSshTarget(entry.profile.value.target)}`;
+  }
+  if (
+    entry.target._tag === "NoportsConnectionTarget" &&
+    Option.isSome(entry.profile) &&
+    entry.profile.value._tag === "NoportsConnectionProfile"
+  ) {
+    const noportsTarget = entry.profile.value.target;
+    return resolve(msg`NoPorts ${{ target: formatNoportsTargetSummary(noportsTarget) }}`);
   }
   return environment.displayUrl ?? resolve(msg("Remote link"));
 }

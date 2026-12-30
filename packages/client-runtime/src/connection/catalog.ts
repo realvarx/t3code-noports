@@ -1,10 +1,12 @@
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { DesktopSshEnvironmentTargetSchema } from "@t3tools/contracts/ipc";
+import { NoportsEnvironmentTargetSchema } from "@t3tools/contracts/noports";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import {
   BearerConnectionTarget,
+  NoportsConnectionTarget,
   PrimaryConnectionTarget,
   RelayConnectionTarget,
   SshConnectionTarget,
@@ -46,7 +48,19 @@ export class SshConnectionProfile extends Schema.TaggedClass<SshConnectionProfil
   },
 ) {}
 
-export const ConnectionProfile = Schema.Union([BearerConnectionProfile, SshConnectionProfile]);
+export class NoportsConnectionProfile extends Schema.TaggedClass<NoportsConnectionProfile>()(
+  "NoportsConnectionProfile",
+  {
+    ...ConnectionProfileBase,
+    target: NoportsEnvironmentTargetSchema,
+  },
+) {}
+
+export const ConnectionProfile = Schema.Union([
+  BearerConnectionProfile,
+  SshConnectionProfile,
+  NoportsConnectionProfile,
+]);
 export type ConnectionProfile = typeof ConnectionProfile.Type;
 
 export interface ConnectionRoute {
@@ -119,10 +133,20 @@ export class SshConnectionRegistration extends Schema.TaggedClass<SshConnectionR
   },
 ) {}
 
+export class NoportsConnectionRegistration extends Schema.TaggedClass<NoportsConnectionRegistration>()(
+  "NoportsConnectionRegistration",
+  {
+    target: NoportsConnectionTarget,
+    profile: NoportsConnectionProfile,
+    credential: ConnectionCredential,
+  },
+) {}
+
 export const ConnectionRegistration = Schema.Union([
   RelayConnectionRegistration,
   BearerConnectionRegistration,
   SshConnectionRegistration,
+  NoportsConnectionRegistration,
 ]);
 export type ConnectionRegistration = typeof ConnectionRegistration.Type;
 
@@ -151,6 +175,7 @@ export function connectionRegistrationCatalogEntry(
       };
     case "BearerConnectionRegistration":
     case "SshConnectionRegistration":
+    case "NoportsConnectionRegistration":
       return {
         target: registration.target,
         profile: Option.some(registration.profile),

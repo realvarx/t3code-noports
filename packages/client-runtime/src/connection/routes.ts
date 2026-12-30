@@ -7,6 +7,10 @@ import {
 } from "@t3tools/shared/hostClassification";
 import { parseUrl } from "@t3tools/shared/url";
 import type { DesktopSshEnvironmentTarget } from "@t3tools/contracts/ipc";
+import {
+  noportsTargetCanonicalKey,
+  type NoportsEnvironmentTarget,
+} from "@t3tools/contracts/noports";
 import * as Option from "effect/Option";
 
 import {
@@ -17,6 +21,7 @@ import {
 import {
   BearerConnectionTarget,
   type ConnectionTarget,
+  NoportsConnectionTarget,
   type PreparedConnection,
   PrimaryConnectionTarget,
   RelayConnectionTarget,
@@ -32,7 +37,8 @@ export type ConnectionRouteKind =
   | "tailnet"
   | "vpn"
   | "public"
-  | "ssh";
+  | "ssh"
+  | "noports";
 
 export const RELAY_ROUTE_ID = "relay";
 
@@ -44,6 +50,7 @@ export function connectionRouteId(target: ConnectionTarget): string {
       return RELAY_ROUTE_ID;
     case "BearerConnectionTarget":
     case "SshConnectionTarget":
+    case "NoportsConnectionTarget":
       return target.connectionId;
   }
 }
@@ -86,6 +93,8 @@ function targetWithLabel(target: ConnectionTarget, label: string): ConnectionTar
       return new RelayConnectionTarget({ ...target, label });
     case "SshConnectionTarget":
       return new SshConnectionTarget({ ...target, label });
+    case "NoportsConnectionTarget":
+      return new NoportsConnectionTarget({ ...target, label });
   }
 }
 
@@ -138,6 +147,8 @@ export function connectionRouteKind(route: ConnectionRoute): ConnectionRouteKind
       return "relay";
     case "SshConnectionTarget":
       return "ssh";
+    case "NoportsConnectionTarget":
+      return "noports";
     case "PrimaryConnectionTarget":
     case "BearerConnectionTarget": {
       const hostname = routeHostname(route);
@@ -210,6 +221,7 @@ const ROUTE_KIND_RANK: Record<ConnectionRouteKind, number> = {
   vpn: 2,
   public: 3,
   ssh: 4,
+  noports: 4,
   relay: 5,
 };
 
@@ -256,6 +268,8 @@ function routeAddressKey(route: ConnectionRoute): string | null {
       return `bearer:${profile.httpBaseUrl.replace(/\/+$/, "")}`;
     case "SshConnectionProfile":
       return `ssh:${sshTargetKey(profile.target)}`;
+    case "NoportsConnectionProfile":
+      return `noports:${noportsTargetKey(profile.target)}`;
     default:
       return null;
   }
@@ -302,15 +316,35 @@ export function connectionRouteLabelText(route: ConnectionRoute, resolve: M = mS
         ? `SSH ${profile.target.username ? `${profile.target.username}@` : ""}${profile.target.hostname}`
         : "SSH";
     }
+    case "noports": {
+      const profile = Option.getOrNull(route.profile);
+      return profile?._tag === "NoportsConnectionProfile"
+        ? resolve(msg`NoPorts ${{ target: formatNoportsTargetSummary(profile.target) }}`)
+        : "NoPorts";
+    }
     default:
       return addressLabelText(kind, routeHttpBaseUrl(route), resolve);
   }
+}
+
+export function formatNoportsTargetSummary(target: NoportsEnvironmentTarget): string {
+  const base = `${target.daemonAtSign}/${target.deviceName}`;
+  const flags: string[] = [];
+  if (target.strictPostQuantum === true) flags.push("Strict PQ");
+  if (target.only443 === true) flags.push("443");
+  return flags.length > 0 ? `${base} (${flags.join(" · ")})` : base;
 }
 
 export function connectionRouteAddress(route: ConnectionRoute): string | null {
   if (route.target._tag === "SshConnectionTarget") {
     const profile = Option.getOrNull(route.profile);
     return profile?._tag === "SshConnectionProfile" ? profile.target.alias : null;
+  }
+  if (route.target._tag === "NoportsConnectionTarget") {
+    const profile = Option.getOrNull(route.profile);
+    return profile?._tag === "NoportsConnectionProfile"
+      ? formatNoportsTargetSummary(profile.target)
+      : null;
   }
   return routeHttpBaseUrl(route);
 }
@@ -642,4 +676,8 @@ export function removedWithRelay(entry: ConnectionCatalogEntry): boolean {
 
 export function sshTargetKey(target: DesktopSshEnvironmentTarget): string {
   return JSON.stringify([target.alias, target.hostname, target.username, target.port]);
+}
+
+export function noportsTargetKey(target: NoportsEnvironmentTarget): string {
+  return noportsTargetCanonicalKey(target);
 }

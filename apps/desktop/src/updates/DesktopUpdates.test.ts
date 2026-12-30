@@ -836,7 +836,12 @@ describe("DesktopUpdates", () => {
             yield* Deferred.succeed(stopped, undefined);
             yield* Fiber.join(installing);
             if (outcome !== "staged") {
-              assert.deepEqual(harness.installSteps, ["closeSshTunnels", "startBackend"]);
+              assert.deepEqual(harness.installSteps, [
+                "suspendNoports",
+                "closeSshTunnels",
+                "startBackend",
+                "resumeNoports",
+              ]);
               assert.equal((yield* updates.getState).errorContext, "install");
               assert.isUndefined(harness.updateInProgressMarker());
             } else {
@@ -901,9 +906,11 @@ describe("DesktopUpdates", () => {
         );
         assert.isFalse(yield* Ref.get(desktopState.quitting));
         assert.deepEqual(harness.installSteps, [
+          "suspendNoports",
           "closeSshTunnels",
           "quitAndInstall",
           "startBackend",
+          "resumeNoports",
         ]);
         assert.equal(harness.updateRestartMarkers.size, 0);
         assert.isUndefined(harness.updateInProgressMarker());

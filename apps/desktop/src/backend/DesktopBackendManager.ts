@@ -280,6 +280,11 @@ export interface DesktopBackendInstance {
   readonly waitForReady: (timeout: Duration.Duration) => Effect.Effect<boolean>;
 }
 
+export interface BackendLoopback {
+  readonly port: number;
+  readonly waitForForwarding?: Effect.Effect<void>;
+}
+
 export interface BackendInstanceSpec {
   readonly id: BackendInstanceId;
   readonly label: Effect.Effect<string>;
@@ -288,6 +293,7 @@ export interface BackendInstanceSpec {
   /** Receives the ready run's URL and pid; reading current config could race a subsequent restart. */
   readonly onReady?: (httpBaseUrl: URL, pid: number) => Effect.Effect<void>;
   readonly onShutdown?: () => Effect.Effect<void>;
+  readonly onLoopbackChange?: (backend: BackendLoopback | null) => Effect.Effect<void>;
   readonly onPreflightFailed?: (failure: PreflightFailure) => Effect.Effect<boolean>;
   /** Receives the refused run's WSL fields: a WSL backend's home is the distro's, not the desktop's. */
   readonly onStateDirOwned?: (
@@ -471,6 +477,18 @@ const pollHttpReady = Effect.fnUntraced(function* (
       }),
   });
 });
+
+// A WSL backend can answer on its distro IP before Windows forwards the same launch on loopback.
+function waitForLoopback(options: DesktopBackendStartConfig) {
+  return waitForHttpReady({
+    executablePath: options.executablePath,
+    entryPath: options.entryPath,
+    cwd: options.cwd,
+    ...(options.readinessProbe === undefined ? {} : { readinessProbe: options.readinessProbe }),
+    httpBaseUrl: new URL(`http://127.0.0.1:${options.bootstrap.port}`),
+    timeout: Duration.seconds(10),
+  });
+}
 
 function drainBackendOutput(
   context: BackendProcessContext & { readonly pid: number },
@@ -733,15 +751,7 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
     hostServe === undefined || hostServeScope === undefined
       ? Effect.void
       : Effect.gen(function* () {
-          const loopbackReady = waitForHttpReady({
-            ...readinessContext,
-            ...(options.readinessProbe === undefined
-              ? {}
-              : { readinessProbe: options.readinessProbe }),
-            httpBaseUrl: new URL(`http://127.0.0.1:${options.bootstrap.port}`),
-            timeout: Duration.seconds(10),
-          });
-          // Tailscale Serve proxies to Windows loopback, which WSL can forward after the distro IP is ready.
+          const loopbackReady = waitForLoopback(options);
           yield* loopbackReady.pipe(
             Effect.catchTags({
               BackendReadinessTimeoutError: () =>
@@ -864,6 +874,11 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
   const { logWarning: logInstanceWarning, logError: logInstanceError } =
     DesktopObservability.makeComponentLogger(`desktop-backend-instance:${spec.id}`);
 
+  const notifyBackendShutdown = Effect.gen(function* () {
+    yield* spec.onLoopbackChange?.(null) ?? Effect.void;
+    yield* spec.onShutdown?.() ?? Effect.void;
+  });
+
   const updateActiveRun = (runId: number, f: (run: ActiveBackendRun) => ActiveBackendRun) =>
     SubscriptionRef.update(state, withActiveRun(runId, f));
 
@@ -911,7 +926,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
           }
 
           if (current.ready) {
-            yield* spec.onShutdown?.() ?? Effect.void;
+            yield* notifyBackendShutdown;
             yield* SubscriptionRef.update(state, (latest) =>
               latest.ready ? { ...latest, ready: false } : latest,
             );
@@ -1095,7 +1110,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
                     }
                   }
                   if (wasReady) {
-                    yield* spec.onShutdown?.() ?? Effect.void;
+                    yield* notifyBackendShutdown;
                   }
                 }
 
@@ -1149,11 +1164,19 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
                 details: `pid=${pid} port=${config.value.bootstrap.port} cwd=${config.value.cwd}`,
               });
             }),
-            onExitObserved: () =>
-              updateActiveRun(runId, (run) => ({
-                ...run,
-                exitObserved: true,
-              })),
+            onExitObserved: Effect.fn("desktop.backendInstance.onExitObserved")(function* () {
+              yield* updateActiveRun(runId, (run) => ({ ...run, exitObserved: true }));
+              if (!spec.onLoopbackChange) return;
+              // Order withdrawal after an in-flight onReady, before draining backend output.
+              yield* mutex.withPermit(
+                Effect.gen(function* () {
+                  const current = yield* SubscriptionRef.get(state);
+                  if (current.ready && Option.getOrUndefined(current.active)?.id === runId) {
+                    yield* spec.onLoopbackChange?.(null) ?? Effect.void;
+                  }
+                }),
+              );
+            }),
             onReady: Effect.fn("desktop.backendInstance.onReady")(function* (pid) {
               // Hold mutex across spec.onReady so stop/finalizeRun cannot run onShutdown before it fires.
               const becameReady = yield* mutex.withPermits(1)(
@@ -1184,6 +1207,19 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
 
                   yield* Ref.set(migrationProgress, null);
                   yield* spec.onMigrationProgress?.(null) ?? Effect.void;
+                  yield* (
+                    spec.onLoopbackChange?.({
+                      port: config.value.bootstrap.port,
+                      ...(config.value.runningDistro === undefined
+                        ? {}
+                        : {
+                            waitForForwarding: waitForLoopback(config.value).pipe(
+                              Effect.eventually,
+                              Effect.provideService(HttpClient.HttpClient, httpClient),
+                            ),
+                          }),
+                    }) ?? Effect.void
+                  );
                   yield* spec.onReady?.(config.value.httpBaseUrl, pid) ?? Effect.void;
                   return true;
                 }),
@@ -1368,7 +1404,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
     );
 
     if (notifyShutdown) {
-      yield* (spec.onShutdown?.() ?? Effect.void).pipe(Effect.ignore);
+      yield* notifyBackendShutdown.pipe(Effect.ignore);
     }
     yield* Option.match(restartFiber, {
       onNone: () => Effect.void,

@@ -55,8 +55,15 @@ export const resolveDeviceHubAccess = Effect.fn("clientRuntime.state.resolveDevi
   }): Effect.fn.Return<DeviceHubAccess, RemoteEnvironmentRequestError, HttpClient.HttpClient> {
     const httpBase = environmentEndpointUrl(input.prepared.httpBaseUrl, input.hubBasePath);
     const wsBase = httpBase.replace(/^http/, "ws");
+    const disableWebRtc = input.prepared.target._tag === "NoportsConnectionTarget";
     if (input.prepared.httpAuthorization === null) {
-      return { httpBase, wsBase, query: {}, credentials: true };
+      return {
+        httpBase,
+        wsBase,
+        query: {},
+        credentials: true,
+        ...(disableWebRtc ? { disableWebRtc: true } : {}),
+      };
     }
     const ticket = yield* mintMediaTicket(input.prepared);
     return {
@@ -64,6 +71,7 @@ export const resolveDeviceHubAccess = Effect.fn("clientRuntime.state.resolveDevi
       wsBase,
       query: { wsTicket: Redacted.value(ticket.ticket) },
       credentials: false,
+      ...(disableWebRtc ? { disableWebRtc: true } : {}),
     };
   },
 );

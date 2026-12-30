@@ -81,6 +81,9 @@ export const ConnectionRouteOrder = Context.Reference<RouteOrder>(
 );
 
 const ROUTE_CHECK_TIMEOUT_MS = 2_500;
+// When an entry has fallback routes beside NoPorts, bound a slow cold NoPorts prepare so
+// healthy fallbacks (such as T3 Connect or LAN) still run inside the supervisor's 15s window.
+const MIXED_ROUTE_NOPORTS_PREPARE_TIMEOUT_MS = 7_500;
 // Preferred direct routes share one head start, so a relay connection does not
 // wait the full probe timeout for a LAN the device has already left. A route
 // that misses it connects over relay, then upgrades beside the live session.
@@ -648,6 +651,7 @@ export const make = Effect.gen(function* () {
       "connection.route.count": connectionRoutes(entry).length,
     });
     yield* reportProgress({ stage: "preparing" });
+    const hasFallbackRoutes = usableRoutes(entry).length > 1 && options?.onlyRouteId === undefined;
     return yield* connectOverRoutes(
       entry,
       (route) => checkRoute(entry, route),
@@ -655,10 +659,28 @@ export const make = Effect.gen(function* () {
         yield* reportProgress({ stage: "preparing", target: route.target });
         // From before the address is checked, so that a renewed token does not outlive the check.
         const network = networkChange;
+        const prepareEffect = resolver.prepare(routeEntry(entry, route));
+        const preparation =
+          hasFallbackRoutes && route.target._tag === "NoportsConnectionTarget"
+            ? prepareEffect.pipe(
+                Effect.timeoutOrElse({
+                  duration: Duration.millis(MIXED_ROUTE_NOPORTS_PREPARE_TIMEOUT_MS),
+                  orElse: () =>
+                    Effect.fail(
+                      new ConnectionTransientError({
+                        reason: "remote-unavailable",
+                        ...translatableDetail(
+                          msg`NoPorts tunnel preparation timed out before fallback routes were tried.`,
+                        ),
+                      }),
+                    ),
+                }),
+              )
+            : prepareEffect;
         // A failed route must not be blamed for time the next route's check spends.
-        const socket = yield* resolver
-          .prepare(routeEntry(entry, route))
-          .pipe(Effect.tapError(() => reportProgress({ stage: "preparing" })));
+        const socket = yield* preparation.pipe(
+          Effect.tapError(() => reportProgress({ stage: "preparing" })),
+        );
         const address = routeHttpBaseUrl(route);
         const { prepared, session } =
           "withHeaders" in socket &&

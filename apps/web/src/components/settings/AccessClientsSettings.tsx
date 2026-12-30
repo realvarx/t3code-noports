@@ -26,6 +26,7 @@ import {
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import {
   isConnectClientSession,
+  type NoportsPairingShareHost,
   revokesConnectDevices,
 } from "@t3tools/client-runtime/environment-access";
 import {
@@ -488,6 +489,7 @@ function LinkTimeLeft(props: {
 
 export interface PairingLinkSharing {
   readonly newestLinkId: string | null;
+  readonly preferNoports?: boolean;
   /** The codes of links created on this page, which the server never shows again. */
   readonly credentials: ReadonlyMap<string, string>;
   /** Whether this page is served by the environment the links pair with. */
@@ -496,6 +498,7 @@ export interface PairingLinkSharing {
   readonly endpoints: ReadonlyArray<AdvertisedEndpoint>;
   readonly defaultEndpointKey: string | null;
   readonly canEnableNetworkAccess: boolean;
+  readonly noportsHost?: NoportsPairingShareHost | null;
 }
 
 const NO_ENDPOINTS: ReadonlyArray<AdvertisedEndpoint> = [];
@@ -550,7 +553,12 @@ function LinkDetails(props: {
             servedByEnvironment={sharing?.servedByEnvironment ?? false}
             endpointUrl={sharing?.endpointUrl}
             endpoints={sharing?.endpoints ?? NO_ENDPOINTS}
-            defaultEndpointKey={sharing?.defaultEndpointKey ?? null}
+            defaultEndpointKey={
+              sharing?.preferNoports && sharing.newestLinkId === row.link.id && sharing.noportsHost
+                ? "noports:host"
+                : (sharing?.defaultEndpointKey ?? null)
+            }
+            noportsHost={sharing?.noportsHost ?? null}
             canEnableNetworkAccess={sharing?.canEnableNetworkAccess ?? false}
             revokingPairingLinkId={revokingId}
             onRevoke={(id) => void revoke(id)}

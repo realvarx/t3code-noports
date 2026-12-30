@@ -25,6 +25,7 @@ import type { doctorCommand } from "./cli/doctor.ts";
 import type { environmentCommand } from "./cli/environment.ts";
 import type { feedbackCommand } from "./cli/feedback.ts";
 import type { installCommand } from "./cli/install.ts";
+import type { noportsCommand } from "./cli/noports.ts";
 import type { pairCommand } from "./cli/pair.ts";
 import type { policyCommand } from "./cli/policy.ts";
 import type { projectCommand } from "./cli/project.ts";
@@ -126,6 +127,7 @@ type LoadedCliSubcommand =
   | typeof serveCommand
   | typeof appCommand
   | typeof pairCommand
+  | typeof noportsCommand
   | typeof authCommand
   | typeof environmentCommand
   | typeof mcpCommand
@@ -203,6 +205,12 @@ function makeSubcommandEntries(
       name: "pair",
       description: "Mint a pairing token for a running T3 Code server and print it as a QR code.",
       load: () => import("./cli/pair.ts").then((m) => m.pairCommand),
+    },
+    {
+      name: "noports",
+      description:
+        "Manage NoPorts (Atsign) post-quantum E2EE tunnels, BYO/APKAM identities, and self-hosted relays.",
+      load: () => import("./cli/noports.ts").then((m) => m.noportsCommand),
     },
     {
       name: "auth",

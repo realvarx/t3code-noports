@@ -83,6 +83,7 @@ function connectionIdOf(target: ConnectionTarget): string | null {
       return null;
     case "BearerConnectionTarget":
     case "SshConnectionTarget":
+    case "NoportsConnectionTarget":
       return target.connectionId;
   }
 }
@@ -168,6 +169,7 @@ export function registerConnectionInCatalog(
       return next;
     case "BearerConnectionRegistration":
     case "SshConnectionRegistration":
+    case "NoportsConnectionRegistration":
       return {
         ...next,
         profiles: replaceCatalogValue(

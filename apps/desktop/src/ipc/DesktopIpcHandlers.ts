@@ -26,6 +26,13 @@ import {
   setTailscaleServeEnabled,
 } from "./methods/serverExposure.ts";
 import {
+  disconnectNoportsEnvironment,
+  ensureNoportsEnvironment,
+  getNoportsHostState,
+  listNoportsIdentities,
+  updateNoportsHostConfig,
+} from "./methods/noportsEnvironment.ts";
+import {
   bootstrapSshBearerSession,
   disconnectSshEnvironment,
   discoverSshHosts,
@@ -166,6 +173,12 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(bootstrapSshBearerSession);
   yield* ipc.handle(fetchSshSessionState);
   yield* ipc.handle(resolveSshPasswordPrompt);
+
+  yield* ipc.handle(ensureNoportsEnvironment);
+  yield* ipc.handle(disconnectNoportsEnvironment);
+  yield* ipc.handle(listNoportsIdentities);
+  yield* ipc.handle(getNoportsHostState);
+  yield* ipc.handle(updateNoportsHostConfig);
 
   yield* ipc.handle(getServerExposureState);
   yield* ipc.handle(setServerExposureMode);

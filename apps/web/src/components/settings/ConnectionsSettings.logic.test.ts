@@ -1,9 +1,17 @@
+import {
+  NoportsConnectionTarget,
+  PrimaryConnectionTarget,
+  SshConnectionTarget,
+  type PreparedConnection,
+} from "@t3tools/client-runtime/connection";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
 import { describe, expect, it } from "vite-plus/test";
 import {
   isServerNetworkAccessible,
   resolveLocalVersionStatusLabel,
 } from "./ConnectionsSettings.logic";
+import { isLocalConnection } from "./providerSignInRouting";
 
 describe("isServerNetworkAccessible", () => {
   const served = [{ kind: "tailnet", httpBaseUrl: "https://host.example.ts.net:8443/" }] as const;
@@ -50,5 +58,54 @@ describe("resolveLocalVersionStatusLabel", () => {
         canRetry: row.availableVersion !== null,
       }),
     ).toBe(row.expected);
+  });
+});
+
+describe("isLocalConnection", () => {
+  const environmentId = EnvironmentId.make("env-1");
+  const makePrepared = (target: PreparedConnection["target"]): PreparedConnection => ({
+    target,
+    environmentId,
+    label: target.label,
+    httpBaseUrl: "http://127.0.0.1:41234",
+    socketUrl: "ws://127.0.0.1:41234/ws",
+    httpAuthorization: null,
+  });
+
+  it("treats Primary loopback as local, but excludes SSH and NoPorts forwarded loopback", () => {
+    expect(
+      isLocalConnection(
+        makePrepared(
+          new PrimaryConnectionTarget({
+            environmentId,
+            label: "Local",
+            httpBaseUrl: "http://127.0.0.1:3773",
+            wsBaseUrl: "ws://127.0.0.1:3773",
+          }),
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      isLocalConnection(
+        makePrepared(
+          new SshConnectionTarget({
+            environmentId,
+            connectionId: "ssh-1",
+            label: "SSH",
+          }),
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      isLocalConnection(
+        makePrepared(
+          new NoportsConnectionTarget({
+            environmentId,
+            connectionId: "noports-1",
+            label: "NoPorts",
+          }),
+        ),
+      ),
+    ).toBe(false);
   });
 });

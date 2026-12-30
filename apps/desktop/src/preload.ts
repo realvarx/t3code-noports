@@ -238,6 +238,30 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     ipcRenderer.invoke(IpcChannels.RELEASE_SSH_TUNNEL_CLAIM_CHANNEL, claim),
   disconnectSshEnvironment: (target) =>
     ipcRenderer.invoke(IpcChannels.DISCONNECT_SSH_ENVIRONMENT_CHANNEL, target),
+  ensureNoportsEnvironment: (input) =>
+    ipcRenderer.invoke(IpcChannels.ENSURE_NOPORTS_ENVIRONMENT_CHANNEL, input),
+  disconnectNoportsEnvironment: (target, options) =>
+    ipcRenderer.invoke(
+      IpcChannels.DISCONNECT_NOPORTS_ENVIRONMENT_CHANNEL,
+      options?.expectedRequestId === undefined
+        ? target
+        : { target, expectedRequestId: options.expectedRequestId },
+    ),
+  listNoportsIdentities: () => ipcRenderer.invoke(IpcChannels.LIST_NOPORTS_IDENTITIES_CHANNEL),
+  getNoportsHostState: () => ipcRenderer.invoke(IpcChannels.GET_NOPORTS_HOST_STATE_CHANNEL),
+  updateNoportsHostConfig: (input) =>
+    ipcRenderer.invoke(IpcChannels.UPDATE_NOPORTS_HOST_CONFIG_CHANNEL, input),
+  onNoportsHostStateChanged: (listener) => {
+    const wrappedListener = (_event: Electron.IpcRendererEvent, state: unknown) => {
+      if (typeof state !== "object" || state === null) return;
+      listener(state as Parameters<typeof listener>[0]);
+    };
+
+    ipcRenderer.on(IpcChannels.NOPORTS_HOST_STATE_CHANGED_CHANNEL, wrappedListener);
+    return () => {
+      ipcRenderer.removeListener(IpcChannels.NOPORTS_HOST_STATE_CHANGED_CHANNEL, wrappedListener);
+    };
+  },
   fetchSshEnvironmentDescriptor: (httpBaseUrl) =>
     ipcRenderer.invoke(IpcChannels.FETCH_SSH_ENVIRONMENT_DESCRIPTOR_CHANNEL, { httpBaseUrl }),
   bootstrapSshBearerSession: (httpBaseUrl, credential) =>

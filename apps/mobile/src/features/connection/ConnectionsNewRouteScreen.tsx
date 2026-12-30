@@ -26,6 +26,12 @@ import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { AppText as Text, AppTextInput, type AppTextInputProps } from "../../components/ui/AppText";
 import { FrostedCutout } from "../../components/ui/FrostedCutout";
 import { buildPairingUrl, extractPairingUrlFromQrPayload, parsePairingUrl } from "./pairing";
+import {
+  isMobileNoportsPairingUrl,
+  parseMobileNoportsPairingUrl,
+  type ParsedMobileNoportsPairing,
+} from "./noports-pairing";
+import { NoportsPairingSection } from "./NoportsPairingSection";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
@@ -50,6 +56,15 @@ type ConnectionsNewRouteParams = {
   readonly linked?: string;
 };
 
+function opaqueFormKey(raw: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < raw.length; i += 1) {
+    hash ^= raw.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16);
+}
+
 export function ConnectionsNewRouteScreen({
   route,
 }: StaticScreenProps<ConnectionsNewRouteParams | undefined>) {
@@ -59,10 +74,10 @@ export function ConnectionsNewRouteScreen({
   const known = useAtomValue(linkedEnvironmentPrefillAtom);
   const linked = known !== null && known.environmentId === params.linked ? known : null;
   const Form = hasCloudPublicConfig() && params.mode !== "direct" ? CloudPairingForm : PairingForm;
-  // A new prefill link replaces whatever the form held.
+  // A new prefill link replaces whatever the form held without placing raw tokens in React keys.
   return (
     <Form
-      key={`${routePairingUrl}:${linked?.environmentId ?? ""}`}
+      key={`${opaqueFormKey(routePairingUrl)}:${linked?.environmentId ?? ""}`}
       routePairingUrl={routePairingUrl}
       routeFor={params.routeFor ?? linked?.environmentId}
       linked={linked}
@@ -98,9 +113,28 @@ function PairingForm({
     useRemoteConnections();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
-  const [initialPairing] = useState(() => parsePairingUrl(routePairingUrl || connectionPairingUrl));
-  const [hostInput, setHostInput] = useState(linked?.host ?? initialPairing.host);
-  const [codeInput, setCodeInput] = useState(initialPairing.code);
+  const initialRawUrl = routePairingUrl || connectionPairingUrl;
+  const initialIsNoports = isMobileNoportsPairingUrl(initialRawUrl);
+  const [initialPairing] = useState(() =>
+    initialIsNoports ? { host: "", code: "" } : parsePairingUrl(initialRawUrl),
+  );
+  const [noportsPairing, setNoportsPairing] = useState<ParsedMobileNoportsPairing | null>(() => {
+    const parsed = parseMobileNoportsPairingUrl(initialRawUrl);
+    if (
+      parsed !== null &&
+      routeFor !== undefined &&
+      parsed.environmentId !== undefined &&
+      parsed.environmentId !== routeFor
+    ) {
+      return null;
+    }
+    return parsed;
+  });
+  const [noportsRevision, setNoportsRevision] = useState(0);
+  const [hostInput, setHostInput] = useState(
+    initialIsNoports ? "" : (linked?.host ?? initialPairing.host),
+  );
+  const [codeInput, setCodeInput] = useState(initialIsNoports ? "" : initialPairing.code);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   // The user's own edit or submit dismisses the dev auto-connect report.
@@ -127,7 +161,7 @@ function PairingForm({
   const showSignIn = !addsRoute && (account === "signed-out" || account === "loading");
   const signInFirst = showSignIn && !routeFor && !routePairingUrl;
   // Wait for a tap when sign-in comes first, and park the camera after a good scan.
-  const [scannerPaused, setScannerPaused] = useState(signInFirst);
+  const [scannerPaused, setScannerPaused] = useState(signInFirst || noportsPairing !== null);
   const cameraActive = cameraPermission?.granted === true && screenFocused && !scannerPaused;
 
   const headerIconColor = useUniwindTheme()["--color-icon"];
@@ -139,8 +173,32 @@ function PairingForm({
     setOwnAttempt(true);
   };
 
+  const applyNoportsPairing = (parsed: ParsedMobileNoportsPairing): boolean => {
+    const mismatch =
+      routeFor !== undefined &&
+      parsed.environmentId !== undefined &&
+      parsed.environmentId !== routeFor;
+    if (mismatch) return false;
+    setHostInput("");
+    setCodeInput("");
+    clearError();
+    setNoportsPairing(parsed);
+    setNoportsRevision((n) => n + 1);
+    setScannerPaused(true);
+    setScannerLocked(false);
+    return true;
+  };
+
   // A pasted pairing link fills both fields, whichever one it lands in.
   const fillFromPairingLink = (value: string): boolean => {
+    const noports = parseMobileNoportsPairingUrl(value);
+    if (noports !== null) {
+      if (!applyNoportsPairing(noports)) {
+        setSubmitError(gt`This NoPorts pairing link belongs to a different environment.`);
+        setOwnAttempt(true);
+      }
+      return true;
+    }
     const pairing = parsePairingUrl(value);
     if (!pairing.code) return false;
     setHostInput(pairing.host);
@@ -149,13 +207,13 @@ function PairingForm({
   };
 
   const handleHostChange = (value: string) => {
-    if (!fillFromPairingLink(value)) setHostInput(value);
     clearError();
+    if (!fillFromPairingLink(value)) setHostInput(value);
   };
 
   const handleCodeChange = (value: string) => {
-    if (!fillFromPairingLink(value)) setCodeInput(value);
     clearError();
+    if (!fillFromPairingLink(value)) setCodeInput(value);
   };
 
   const handleScanPress = async () => {
@@ -175,6 +233,19 @@ function PairingForm({
     );
   };
 
+  const applyScannedNoports = (parsed: ParsedMobileNoportsPairing): void => {
+    if (!applyNoportsPairing(parsed)) {
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      Dialog.alert(
+        gt`Invalid QR code`,
+        gt`This NoPorts pairing link belongs to a different environment.`,
+      );
+      setTimeout(() => {
+        setScannerLocked(false);
+      }, 600);
+    }
+  };
+
   const handleQrScan = ({ data }: { readonly data: string }) => {
     if (scannerLocked) {
       return;
@@ -182,9 +253,21 @@ function PairingForm({
 
     setScannerLocked(true);
 
+    const directNoports = parseMobileNoportsPairingUrl(data);
+    if (directNoports !== null) {
+      applyScannedNoports(directNoports);
+      return;
+    }
+
     try {
       const pairingUrl = extractPairingUrlFromQrPayload(data);
+      const noportsFromExtracted = parseMobileNoportsPairingUrl(pairingUrl);
+      if (noportsFromExtracted !== null) {
+        applyScannedNoports(noportsFromExtracted);
+        return;
+      }
       const { host, code } = parsePairingUrl(pairingUrl);
+      setNoportsPairing(null);
       setHostInput(host);
       setCodeInput(code);
       onChangeConnectionPairingUrl(pairingUrl);
@@ -230,6 +313,22 @@ function PairingForm({
       }
     }
   };
+
+  const noportsSection = (
+    <NoportsPairingSection
+      key={`noports-${noportsRevision}`}
+      initialPairing={noportsPairing}
+      routeFor={routeFor}
+      onConnected={() => {
+        if (!navigation.isFocused()) return;
+        if (!navigation.canGoBack()) {
+          navigation.dispatch(StackActions.replace("Home"));
+        } else {
+          leaveSettingsPage(navigation, workspaceHasColumns(), "SettingsEnvironments");
+        }
+      }}
+    />
+  );
 
   const signIn = showSignIn ? (
     <View className="gap-2">
@@ -286,6 +385,7 @@ function PairingForm({
         }}
       >
         <View collapsable={false} className="gap-6.5">
+          {noportsPairing !== null ? noportsSection : null}
           {signInFirst ? signIn : null}
           <PairingScanCard
             compact={signInFirst}
@@ -337,6 +437,8 @@ function PairingForm({
                   : gt`For machines on your local network or tailnet. The machine keeps its own provider credentials.`)}
             </Text>
           </View>
+
+          {noportsPairing === null ? noportsSection : null}
 
           {account === "signed-in" && !addsRoute ? <T3ConnectSection /> : null}
           {!signInFirst ? signIn : null}

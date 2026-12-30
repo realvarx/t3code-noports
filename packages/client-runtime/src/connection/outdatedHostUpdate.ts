@@ -208,21 +208,39 @@ export const updateOutdatedHost = Effect.fn("clientRuntime.connection.updateOutd
     ).pipe(Effect.mapError(localizeServerSelfUpdateError));
 
     yield* onStage("resuming");
+    const hasDynamicRoute = connectionRoutes(entry).some(
+      (route) => routeHttpBaseUrl(route) === null,
+    );
     const pollUrls = [
       prepared.httpBaseUrl,
       ...connectionRoutes(entry).flatMap((route) => routeHttpBaseUrl(route) ?? []),
     ].filter((url, index, all) => all.indexOf(url) === index);
-    const resumed = yield* Effect.firstSuccessOf(
-      pollUrls.map((httpBaseUrl) =>
+    const pollOnce = Effect.firstSuccessOf([
+      ...pollUrls.map((httpBaseUrl) =>
         fetchRemoteEnvironmentDescriptor({ httpBaseUrl }).pipe(
           Effect.filterOrFail(
-            (descriptor) =>
-              descriptor.environmentId === environmentId && isCompatibleDescriptor(descriptor),
+            (nextDescriptor) =>
+              nextDescriptor.environmentId === environmentId &&
+              isCompatibleDescriptor(nextDescriptor),
             () => "not-ready" as const,
           ),
         ),
       ),
-    ).pipe(
+      ...(hasDynamicRoute
+        ? [
+            reachOutdatedHost(environmentId).pipe(
+              Effect.map((reached) => reached.descriptor),
+              Effect.filterOrFail(
+                (nextDescriptor) =>
+                  nextDescriptor.environmentId === environmentId &&
+                  isCompatibleDescriptor(nextDescriptor),
+                () => "not-ready" as const,
+              ),
+            ),
+          ]
+        : []),
+    ]);
+    const resumed = yield* pollOnce.pipe(
       Effect.provideService(HttpClient.HttpClient, httpClient),
       Effect.option,
       Effect.repeat({

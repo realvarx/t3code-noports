@@ -21,6 +21,13 @@ import {
   sessionGrantsScope,
 } from "@t3tools/contracts/auth";
 import type { AuthSessionId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import {
+  buildNoportsPairingUrl,
+  isValidAtSign,
+  normalizeAtSign,
+  type DesktopNoportsHostState,
+  type DesktopNoportsHostConfig,
+} from "@t3tools/contracts/noports";
 import type { AdvertisedEndpoint } from "@t3tools/contracts/remoteAccess";
 import type { ServerDirectEndpoint } from "@t3tools/contracts/server";
 import { createAdvertisedEndpoint } from "@t3tools/shared/advertisedEndpoint";
@@ -539,6 +546,80 @@ function endpointShareHint(endpoint: AdvertisedEndpoint, url: string, resolve: M
   }
 }
 
+export interface NoportsPairingShareHost {
+  readonly daemonAtSign: string;
+  readonly deviceName: string;
+  readonly relayAtSign: string;
+  readonly remotePort: number;
+  readonly rootDomain?: string;
+  readonly only443?: boolean;
+  readonly strictPostQuantum?: boolean;
+  readonly environmentId?: EnvironmentId;
+}
+
+export function activeNoportsPairingHost(
+  host: DesktopNoportsHostState | null,
+  primary: EnvironmentId | null,
+  selected: EnvironmentId | null,
+  remoteAllowed: boolean,
+): NoportsPairingShareHost | null {
+  if (!primary || selected !== primary || !host?.remotePolicyAllowed || !remoteAllowed) return null;
+  const { config, status, localPort } = host;
+  if (
+    !config.enabled ||
+    !config.daemonAtSign ||
+    config.managers.length === 0 ||
+    status.phase !== "running" ||
+    status.daemonAtSign !== config.daemonAtSign ||
+    status.deviceName !== config.deviceName ||
+    localPort === null ||
+    status.permittedPort !== localPort
+  )
+    return null;
+  return {
+    daemonAtSign: config.daemonAtSign,
+    deviceName: config.deviceName,
+    relayAtSign: config.relayAtSign,
+    remotePort: localPort,
+    rootDomain: config.rootDomain,
+    only443: config.only443,
+    strictPostQuantum: config.strictPostQuantum,
+    environmentId: primary,
+  };
+}
+
+export function noportsAtSignFromFileName(fileName: string): string | undefined {
+  // Android and iOS can append a counter when the file is downloaded more than once.
+  const name = fileName.trim().replace(/(?:_key)?(?: ?\(\d+\)| \d+)?\.atKeys$/iu, "");
+  return name.startsWith("@") && isValidAtSign(name) ? normalizeAtSign(name) : undefined;
+}
+
+export function parseNoportsManagers(raw: string): ReadonlyArray<string> {
+  return [
+    ...new Set(
+      raw
+        .split(/[\s,;]+/u)
+        .filter(Boolean)
+        .map(normalizeAtSign),
+    ),
+  ];
+}
+
+export function noportsHostNeedsRestart(
+  current: DesktopNoportsHostConfig,
+  next: DesktopNoportsHostConfig,
+) {
+  return (
+    current.daemonAtSign !== next.daemonAtSign ||
+    current.deviceName !== next.deviceName ||
+    current.rootDomain !== next.rootDomain ||
+    current.strictPostQuantum !== next.strictPostQuantum ||
+    current.requireEnrollmentSignature !== next.requireEnrollmentSignature ||
+    current.managers.length !== next.managers.length ||
+    current.managers.some((manager, index) => next.managers[index] !== manager)
+  );
+}
+
 export interface PairingShareOption {
   readonly id: string;
   /** Unique for VPN addresses, shared by type otherwise; used only to match the saved default. */
@@ -556,10 +637,11 @@ export function pairingShareOptions(
     readonly endpoints: ReadonlyArray<AdvertisedEndpoint>;
     readonly credential: string;
     readonly hostedAppUrl: string;
+    readonly noportsHost?: NoportsPairingShareHost | null;
   },
   resolve: M = mSource,
 ): ReadonlyArray<PairingShareOption> {
-  return input.endpoints.flatMap((endpoint) => {
+  const endpointOptions: PairingShareOption[] = input.endpoints.flatMap((endpoint) => {
     if (endpoint.status === "unavailable") return [];
     const url = resolveAdvertisedEndpointPairingUrl(endpoint, input.credential, input.hostedAppUrl);
     return [
@@ -573,6 +655,32 @@ export function pairingShareOptions(
       },
     ];
   });
+  const noports = input.noportsHost;
+  if (noports == null) return endpointOptions;
+  return [
+    ...endpointOptions,
+    {
+      id: `noports:${noports.daemonAtSign}:${noports.deviceName}`,
+      preferenceKey: "noports:host",
+      label: "NoPorts",
+      url: buildNoportsPairingUrl({
+        daemonAtSign: noports.daemonAtSign,
+        deviceName: noports.deviceName,
+        relayAtSign: noports.relayAtSign,
+        remotePort: noports.remotePort,
+        ...(noports.rootDomain !== undefined ? { rootDomain: noports.rootDomain } : {}),
+        ...(noports.only443 === true ? { only443: true } : {}),
+        ...(noports.strictPostQuantum === true ? { strictPostQuantum: true } : {}),
+        ...(noports.environmentId !== undefined ? { environmentId: noports.environmentId } : {}),
+        token: input.credential,
+      }),
+      detail:
+        noports.strictPostQuantum === true
+          ? resolve(msg("Post-quantum encrypted tunnel"))
+          : resolve(msg("End-to-end encrypted tunnel")),
+      qrShareable: true,
+    },
+  ];
 }
 
 export function selectPairingShareOption<

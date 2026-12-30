@@ -1,0 +1,3 @@
+-keep class expo.modules.t3noports.** { *; }
+-keep class io.flutter.** { *; }
+-dontwarn io.flutter.**

@@ -695,7 +695,7 @@ function ThreadTerminal(props: {
       );
     }
     if (!canOperate && !hasTerminalTarget) {
-      return sessionsPending ? (
+      return knownSessions === null && sessionsPending ? (
         <TerminalMessage
           title={m(msg("Loading terminals"))}
           detail={m(msg("Reading existing terminal sessions."))}

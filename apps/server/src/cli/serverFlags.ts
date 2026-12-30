@@ -73,6 +73,50 @@ const lanFlag = Flag.Boolean("lan").pipe(
   ),
   Flag.optional,
 );
+const noportsAtSignFlag = Flag.String("noports-atsign").pipe(
+  Flag.withDescription(
+    "atSign for the NoPorts sshnpd daemon exposing this server (equivalent to T3CODE_NOPORTS_ATSIGN).",
+  ),
+  Flag.optional,
+);
+const noportsDeviceFlag = Flag.String("noports-device").pipe(
+  Flag.withDescription(
+    "Device name advertised by the NoPorts sshnpd daemon (equivalent to T3CODE_NOPORTS_DEVICE).",
+  ),
+  Flag.optional,
+);
+const noportsManagersFlag = Flag.String("noports-managers").pipe(
+  Flag.withDescription(
+    "Comma-separated list of authorized NoPorts client atSigns (equivalent to T3CODE_NOPORTS_MANAGERS).",
+  ),
+  Flag.optional,
+);
+const noportsKeyFileFlag = Flag.String("noports-key-file").pipe(
+  Flag.withDescription(
+    "Path to the daemon .atKeys file if outside ~/.atsign/keys/ (equivalent to T3CODE_NOPORTS_KEY_FILE).",
+  ),
+  Flag.optional,
+);
+const noportsRootDomainFlag = Flag.String("noports-root-domain").pipe(
+  Flag.withDescription(
+    "Custom atDirectory root domain for NoPorts (equivalent to T3CODE_NOPORTS_ROOT_DOMAIN).",
+  ),
+  Flag.optional,
+);
+const noportsStrictPqFlag = Flag.Boolean("noports-strict-pq").pipe(
+  Flag.withDescription(
+    "Refuse legacy non-post-quantum encryption in NoPorts sshnpd (equivalent to T3CODE_NOPORTS_STRICT_PQ).",
+  ),
+  Flag.optional,
+);
+const noportsRequireEnrollmentSignatureFlag = Flag.Boolean(
+  "noports-require-enrollment-signature",
+).pipe(
+  Flag.withDescription(
+    "Require client enrollment signatures on NoPorts session requests (equivalent to T3CODE_NOPORTS_REQUIRE_ENROLLMENT_SIGNATURE).",
+  ),
+  Flag.optional,
+);
 
 export const sharedServerCommandFlags = {
   mode: modeFlag,
@@ -93,4 +137,11 @@ export const sharedServerCommandFlags = {
   tailscaleServeEnabled: tailscaleServeFlag,
   tailscaleServePort: tailscaleServePortFlag,
   lan: lanFlag,
+  noportsAtSign: noportsAtSignFlag,
+  noportsDevice: noportsDeviceFlag,
+  noportsManagers: noportsManagersFlag,
+  noportsKeyFile: noportsKeyFileFlag,
+  noportsRootDomain: noportsRootDomainFlag,
+  noportsStrictPq: noportsStrictPqFlag,
+  noportsRequireEnrollmentSignature: noportsRequireEnrollmentSignatureFlag,
 } as const;

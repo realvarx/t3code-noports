@@ -1636,9 +1636,12 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       Effect.gen(function* () {
         const routes = connectionRoutes(yield* Ref.get(currentEntry));
         const setup = Duration.toNanosUnsafe(Duration.times(establishmentTimeout, routes.length));
-        // The desktop bounds SSH preparation, which may download a server
-        // release, so for SSH-only entries the clock stops while preparing.
-        const pausesWhilePreparing = routes.every((route) => connectionRouteKind(route) === "ssh");
+        // SSH and NoPorts preparation may install tools or negotiate a cold relay
+        // handshake, so for entries with only those routes the clock stops while preparing.
+        const pausesWhilePreparing = routes.every((route) => {
+          const kind = connectionRouteKind(route);
+          return kind === "ssh" || kind === "noports";
+        });
         const preparing = (expected: boolean) =>
           SubscriptionRef.changes(state).pipe(
             Stream.filter((current) => (current.stage === "preparing") === expected),
